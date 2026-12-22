@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Control de móviles reales con mobile-mcp (servidor MCP en Node).
 
 El servidor no se instala dentro de la app: vive en %APPDATA%\\JARVIS\\mobile-mcp
@@ -9,6 +8,7 @@ local pueda manejar el teléfono.
 Android necesita adb y "depuración USB" activada en el móvil. iOS necesita macOS
 con Xcode, así que en Windows solo hay Android.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -49,8 +49,9 @@ def _dir_datos() -> str:
 
 
 def _bin() -> str:
-    return os.path.join(_dir_instalacion(), "node_modules", ".bin",
-                        "mcp-server-mobile.cmd")
+    return os.path.join(
+        _dir_instalacion(), "node_modules", ".bin", "mcp-server-mobile.cmd"
+    )
 
 
 def _token() -> str:
@@ -59,7 +60,7 @@ def _token() -> str:
     try:
         os.makedirs(_dir_datos(), exist_ok=True)
         if os.path.isfile(ruta):
-            with open(ruta, "r", encoding="utf-8") as f:
+            with open(ruta, encoding="utf-8") as f:
                 t = f.read().strip()
             if t:
                 return t
@@ -80,14 +81,23 @@ def ensure_instalado() -> str:
         return _bin()
     d = _dir_instalacion()
     os.makedirs(d, exist_ok=True)
-    exe = NPM if os.path.isfile(NPM) else (shutil.which("npm.cmd")
-                                           or shutil.which("npm"))
+    exe = (
+        NPM if os.path.isfile(NPM) else (shutil.which("npm.cmd") or shutil.which("npm"))
+    )
     if not exe:
         raise RuntimeError("No encuentro Node/npm. Instala Node.js 20 o superior.")
     log.info("Instalando mobile-mcp con npm (la primera vez tarda un poco)...")
-    subprocess.run([exe, "install", PAQUETE, "--no-fund", "--no-audit"],
-                   cwd=d, capture_output=True, text=True, encoding="utf-8",
-                   errors="replace", timeout=900, creationflags=_NO_WINDOW)
+    subprocess.run(
+        [exe, "install", PAQUETE, "--no-fund", "--no-audit"],
+        cwd=d,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=900,
+        creationflags=_NO_WINDOW,
+        check=False,
+    )
     if not os.path.isfile(_bin()):
         raise RuntimeError("La instalación de mobile-mcp no ha salido bien.")
     return _bin()
@@ -106,10 +116,8 @@ def buscar_adb() -> str | None:
         if os.path.isdir(paquetes):
             for d in os.listdir(paquetes):
                 if d.lower().startswith("google.platformtools"):
-                    rutas.append(os.path.join(paquetes, d, "platform-tools",
-                                              "adb.exe"))
-        rutas.append(os.path.join(base, "Android", "Sdk", "platform-tools",
-                                  "adb.exe"))
+                    rutas.append(os.path.join(paquetes, d, "platform-tools", "adb.exe"))
+        rutas.append(os.path.join(base, "Android", "Sdk", "platform-tools", "adb.exe"))
     for r in rutas:
         if os.path.isfile(r):
             return r
@@ -120,16 +128,29 @@ def _adb_dispositivos() -> dict:
     """Diagnóstico con adb: útil cuando mobile-mcp no ve ningún móvil."""
     adb = buscar_adb()
     if not adb:
-        return {"adb": False,
-                "aviso": "No está instalado 'adb' (Platform Tools de Android)."}
+        return {
+            "adb": False,
+            "aviso": "No está instalado 'adb' (Platform Tools de Android).",
+        }
     try:
-        r = subprocess.run([adb, "devices", "-l"], capture_output=True, text=True,
-                           encoding="utf-8", errors="replace", timeout=30,
-                           creationflags=_NO_WINDOW)
+        r = subprocess.run(
+            [adb, "devices", "-l"],
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            timeout=30,
+            creationflags=_NO_WINDOW,
+            check=False,
+        )
         salida = (r.stdout or "").strip()
         lineas = [l for l in salida.splitlines()[1:] if l.strip()]
-        return {"adb": True, "ruta": adb, "salida": salida[:600],
-                "conectados": len(lineas)}
+        return {
+            "adb": True,
+            "ruta": adb,
+            "salida": salida[:600],
+            "conectados": len(lineas),
+        }
     except Exception as e:
         return {"adb": True, "ruta": adb, "error": str(e)[:200]}
 
@@ -151,8 +172,14 @@ def _node() -> str:
 
 
 def _entrada() -> str:
-    return os.path.join(_dir_instalacion(), "node_modules", "@mobilenext",
-                        "mobile-mcp", "lib", "index.js")
+    return os.path.join(
+        _dir_instalacion(),
+        "node_modules",
+        "@mobilenext",
+        "mobile-mcp",
+        "lib",
+        "index.js",
+    )
 
 
 def _arrancar() -> None:
@@ -167,14 +194,19 @@ def _arrancar() -> None:
         env["PATH"] = os.path.dirname(adb) + os.pathsep + env.get("PATH", "")
     log_dir = _dir_datos()
     os.makedirs(log_dir, exist_ok=True)
-    salida = open(os.path.join(log_dir, "mobile_mcp.log"), "ab")
+    salida = open(os.path.join(log_dir, "mobile_mcp.log"), "ab")  # noqa: SIM115 (el log vive lo que el proceso hijo)
     # Se arranca node directamente (no a través del .cmd) para que el proceso
     # que llevamos sea el bueno y se pueda parar al salir. Se le deja la
     # entrada estándar abierta porque si se la cierra, se marcha solo.
-    _proceso = subprocess.Popen([_node(), _entrada(), "--listen", str(PUERTO)],
-                                stdin=subprocess.PIPE, stdout=salida,
-                                stderr=salida, cwd=_dir_instalacion(), env=env,
-                                creationflags=_NO_WINDOW)
+    _proceso = subprocess.Popen(
+        [_node(), _entrada(), "--listen", str(PUERTO)],
+        stdin=subprocess.PIPE,
+        stdout=salida,
+        stderr=salida,
+        cwd=_dir_instalacion(),
+        env=env,
+        creationflags=_NO_WINDOW,
+    )
     for _ in range(TIMEOUT):
         if _vivo(PUERTO):
             log.info("mobile-mcp escuchando en el puerto %s", PUERTO)
@@ -182,8 +214,9 @@ def _arrancar() -> None:
         if _proceso.poll() is not None:
             break
         time.sleep(1)
-    raise RuntimeError("El servidor mobile-mcp no arrancó. Mira mobile_mcp.log "
-                       "en brain-data.")
+    raise RuntimeError(
+        "El servidor mobile-mcp no arrancó. Mira mobile_mcp.log en brain-data."
+    )
 
 
 def _parar() -> None:
@@ -198,8 +231,10 @@ def _parar() -> None:
     except Exception:
         try:
             p.kill()
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "tools/mobile_tools.py.modulo")
 
 
 atexit.register(_parar)
@@ -218,13 +253,16 @@ def _post(metodo: str, params=None, notificar: bool = False) -> dict:
         cuerpo["id"] = int(time.time() * 1000) % 10_000_000
     if params is not None:
         cuerpo["params"] = params
-    cab = {"Content-Type": "application/json",
-           "Accept": "application/json, text/event-stream",
-           "Authorization": "Bearer " + _token()}
+    cab = {
+        "Content-Type": "application/json",
+        "Accept": "application/json, text/event-stream",
+        "Authorization": "Bearer " + _token(),
+    }
     if _sesion:
         cab["Mcp-Session-Id"] = _sesion
-    req = urllib.request.Request(url, data=json.dumps(cuerpo).encode(),
-                                 headers=cab, method="POST")
+    req = urllib.request.Request(
+        url, data=json.dumps(cuerpo).encode(), headers=cab, method="POST"
+    )
     with urllib.request.urlopen(req, timeout=TIMEOUT) as r:
         nuevo = r.headers.get("Mcp-Session-Id")
         if nuevo:
@@ -243,7 +281,7 @@ def _post(metodo: str, params=None, notificar: bool = False) -> dict:
 
 def _texto(resultado: dict) -> str:
     partes = []
-    for c in (resultado.get("content") or []):
+    for c in resultado.get("content") or []:
         if c.get("type") == "text":
             partes.append(c.get("text", ""))
     return "\n".join(partes).strip()
@@ -261,8 +299,14 @@ def _llamar(nombre_mcp: str, argumentos: dict) -> dict:
     global _sesion
     asegurar_servidor()
     if not _sesion:
-        _post("initialize", {"protocolVersion": "2025-03-26", "capabilities": {},
-                             "clientInfo": {"name": "jarvis", "version": "1"}})
+        _post(
+            "initialize",
+            {
+                "protocolVersion": "2025-03-26",
+                "capabilities": {},
+                "clientInfo": {"name": "jarvis", "version": "1"},
+            },
+        )
         _post("notifications/initialized", notificar=True)
     try:
         r = _post("tools/call", {"name": nombre_mcp, "arguments": argumentos})
@@ -310,7 +354,8 @@ def _movil(params: dict) -> str:
             "No veo ningún móvil. Conéctalo por USB y en el móvil activa "
             "Ajustes > Acerca del teléfono > pulsar 7 veces en 'Número de "
             "compilación' y luego Opciones de desarrollador > Depuración USB. "
-            "En iOS hace falta un Mac con Xcode.")
+            "En iOS hace falta un Mac con Xcode."
+        )
     return _id_de(lista[0])
 
 
@@ -326,15 +371,21 @@ def _p(params: dict, *nombres, default=None):
 # Herramientas
 # --------------------------------------------------------------------------- #
 
+
 def _h_dispositivos(params: dict) -> dict:
     lista = _dispositivos()
-    salida = {"dispositivos": [{"id": _id_de(d),
-                                "detalle": d if isinstance(d, dict) else str(d)}
-                               for d in lista],
-              "adb": _adb_dispositivos()}
+    salida = {
+        "dispositivos": [
+            {"id": _id_de(d), "detalle": d if isinstance(d, dict) else str(d)}
+            for d in lista
+        ],
+        "adb": _adb_dispositivos(),
+    }
     if not lista:
-        salida["aviso"] = ("Ningún móvil conectado. Mira el apartado 'adb' para "
-                           "ver si el teléfono aparece.")
+        salida["aviso"] = (
+            "Ningún móvil conectado. Mira el apartado 'adb' para "
+            "ver si el teléfono aparece."
+        )
     return salida
 
 
@@ -343,8 +394,9 @@ def _h_apps(params: dict) -> dict:
     r = _llamar("mobile_list_apps", {"device": d})
     filtro = (params.get("filtro") or "").strip().lower()
     if filtro and isinstance(r, dict) and isinstance(r.get("apps"), list):
-        r["apps"] = [a for a in r["apps"]
-                     if filtro in json.dumps(a, ensure_ascii=False).lower()]
+        r["apps"] = [
+            a for a in r["apps"] if filtro in json.dumps(a, ensure_ascii=False).lower()
+        ]
     return {"device": d, "apps": r}
 
 
@@ -354,8 +406,7 @@ def _h_pantalla(params: dict) -> dict:
     fmt = (params.get("formato") or "").strip()
     if fmt:
         args["format"] = fmt
-    return {"device": d,
-            "pantalla": _llamar("mobile_list_elements_on_screen", args)}
+    return {"device": d, "pantalla": _llamar("mobile_list_elements_on_screen", args)}
 
 
 def _h_captura(params: dict) -> dict:
@@ -364,8 +415,11 @@ def _h_captura(params: dict) -> dict:
     os.makedirs(carpeta, exist_ok=True)
     ruta = os.path.join(carpeta, f"captura-{int(time.time())}.png")
     _llamar("mobile_save_screenshot", {"device": d, "saveTo": ruta})
-    return {"device": d, "captura": ruta,
-            "nota": "Imagen de la pantalla del móvil, guardada en ese fichero."}
+    return {
+        "device": d,
+        "captura": ruta,
+        "nota": "Imagen de la pantalla del móvil, guardada en ese fichero.",
+    }
 
 
 def _h_tapar(params: dict) -> dict:
@@ -377,32 +431,49 @@ def _h_tapar(params: dict) -> dict:
     else:
         args["x"] = int(_p(params, "x", default=0) or 0)
         args["y"] = int(_p(params, "y", default=0) or 0)
-    return {"device": d,
-            "hecho": _llamar("mobile_click_on_screen_at_coordinates", args)}
+    return {
+        "device": d,
+        "hecho": _llamar("mobile_click_on_screen_at_coordinates", args),
+    }
 
 
 def _h_doble(params: dict) -> dict:
     d = _movil(params)
-    return {"device": d, "hecho": _llamar("mobile_double_tap_on_screen", {
-        "device": d, "x": int(_p(params, "x", default=0) or 0),
-        "y": int(_p(params, "y", default=0) or 0)})}
+    return {
+        "device": d,
+        "hecho": _llamar(
+            "mobile_double_tap_on_screen",
+            {
+                "device": d,
+                "x": int(_p(params, "x", default=0) or 0),
+                "y": int(_p(params, "y", default=0) or 0),
+            },
+        ),
+    }
 
 
 def _h_pulsar_largo(params: dict) -> dict:
     d = _movil(params)
-    args = {"device": d, "x": int(_p(params, "x", default=0) or 0),
-            "y": int(_p(params, "y", default=0) or 0)}
+    args = {
+        "device": d,
+        "x": int(_p(params, "x", default=0) or 0),
+        "y": int(_p(params, "y", default=0) or 0),
+    }
     dur = _p(params, "duracion", "duration")
     if dur:
         args["duration"] = int(dur)
-    return {"device": d,
-            "hecho": _llamar("mobile_long_press_on_screen_at_coordinates", args)}
+    return {
+        "device": d,
+        "hecho": _llamar("mobile_long_press_on_screen_at_coordinates", args),
+    }
 
 
 def _h_deslizar(params: dict) -> dict:
     d = _movil(params)
-    args = {"device": d,
-            "direction": str(_p(params, "direccion", "direction", default="up"))}
+    args = {
+        "device": d,
+        "direction": str(_p(params, "direccion", "direction", default="up")),
+    }
     for k_es, k_mcp in (("x", "x"), ("y", "y"), ("distancia", "distance")):
         v = _p(params, k_es, k_mcp)
         if v not in (None, ""):
@@ -424,9 +495,10 @@ def _h_escribir(params: dict) -> dict:
 def _h_boton(params: dict) -> dict:
     d = _movil(params)
     boton = str(_p(params, "boton", "button", default="HOME")).upper()
-    return {"device": d,
-            "hecho": _llamar("mobile_press_button",
-                             {"device": d, "button": boton})}
+    return {
+        "device": d,
+        "hecho": _llamar("mobile_press_button", {"device": d, "button": boton}),
+    }
 
 
 def _h_app(params: dict) -> dict:
@@ -436,9 +508,12 @@ def _h_app(params: dict) -> dict:
     if not paquete:
         raise ValueError("Falta el nombre del paquete de la app.")
     if accion in ("cerrar", "close", "terminate"):
-        return {"device": d,
-                "hecho": _llamar("mobile_terminate_app",
-                                 {"device": d, "packageName": str(paquete)})}
+        return {
+            "device": d,
+            "hecho": _llamar(
+                "mobile_terminate_app", {"device": d, "packageName": str(paquete)}
+            ),
+        }
     args = {"device": d, "packageName": str(paquete)}
     loc = _p(params, "idioma", "locale")
     if loc:
@@ -451,14 +526,15 @@ def _h_url(params: dict) -> dict:
     url = _p(params, "url")
     if not url:
         raise ValueError("Falta la URL.")
-    return {"device": d, "hecho": _llamar("mobile_open_url",
-                                           {"device": d, "url": str(url)})}
+    return {
+        "device": d,
+        "hecho": _llamar("mobile_open_url", {"device": d, "url": str(url)}),
+    }
 
 
 def _h_primer_plano(params: dict) -> dict:
     d = _movil(params)
-    return {"device": d,
-            "app": _llamar("mobile_get_foreground_app", {"device": d})}
+    return {"device": d, "app": _llamar("mobile_get_foreground_app", {"device": d})}
 
 
 def _h_pegador(params: dict) -> dict:
@@ -478,8 +554,7 @@ def _h_ubicacion(params: dict) -> dict:
     if lat not in (None, "") and lon not in (None, ""):
         args["latitude"] = float(lat)
         args["longitude"] = float(lon)
-    return {"device": d,
-            "ubicacion": _llamar("mobile_set_location", args)}
+    return {"device": d, "ubicacion": _llamar("mobile_set_location", args)}
 
 
 def _h_logs(params: dict) -> dict:
@@ -496,17 +571,20 @@ def _h_logs(params: dict) -> dict:
 
 def _h_pantalla_info(params: dict) -> dict:
     d = _movil(params)
-    return {"device": d,
-            "tamano": _llamar("mobile_get_screen_size", {"device": d}),
-            "orientacion": _llamar("mobile_get_orientation", {"device": d})}
+    return {
+        "device": d,
+        "tamano": _llamar("mobile_get_screen_size", {"device": d}),
+        "orientacion": _llamar("mobile_get_orientation", {"device": d}),
+    }
 
 
 def _h_girar(params: dict) -> dict:
     d = _movil(params)
-    ori = str(_p(params, "orientacion", "orientation",
-                 default="portrait")).lower()
-    return {"device": d, "hecho": _llamar("mobile_set_orientation",
-                                           {"device": d, "orientation": ori})}
+    ori = str(_p(params, "orientacion", "orientation", default="portrait")).lower()
+    return {
+        "device": d,
+        "hecho": _llamar("mobile_set_orientation", {"device": d, "orientation": ori}),
+    }
 
 
 def _h_instalar(params: dict) -> dict:
@@ -514,8 +592,10 @@ def _h_instalar(params: dict) -> dict:
     ruta = _p(params, "fichero", "path", "file")
     if not ruta:
         raise ValueError("Falta la ruta del fichero .apk.")
-    return {"device": d, "hecho": _llamar("mobile_install_app",
-                                           {"device": d, "path": str(ruta)})}
+    return {
+        "device": d,
+        "hecho": _llamar("mobile_install_app", {"device": d, "path": str(ruta)}),
+    }
 
 
 # Las llamadas van por red y arrancan un proceso: se lanzan en un hilo para no
@@ -523,136 +603,220 @@ def _h_instalar(params: dict) -> dict:
 def _async(fn):
     async def envoltura(params: dict) -> dict:
         return await asyncio.to_thread(fn, params)
+
     envoltura.__name__ = fn.__name__
     return envoltura
 
 
 MOBILE_TOOLS = [
-    {"name": "mobile_dispositivos", "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {},
-     "description": "Móviles y tablets que puedo controlar ahora mismo, y si adb los ve.",
-     "label": "Mirando el móvil", "handler": _async(_h_dispositivos)},
-
-    {"name": "mobile_pantalla", "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"device": "str opcional", "formato": "str opcional"},
-     "description": "Qué hay ahora en la pantalla del móvil: elementos con sus "
-                    "coordenadas y referencias. Es lo primero que hay que mirar "
-                    "antes de tocar nada.",
-     "label": "Leyendo la pantalla", "handler": _async(_h_pantalla)},
-
-    {"name": "mobile_pantalla_info", "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"device": "str opcional"},
-     "description": "Tamaño en píxeles y orientación del móvil.",
-     "label": "Midiendo la pantalla", "handler": _async(_h_pantalla_info)},
-
-    {"name": "mobile_captura", "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"device": "str opcional"},
-     "description": "Guardo una foto de la pantalla del móvil y te digo dónde está el fichero.",
-     "label": "Capturando la pantalla", "handler": _async(_h_captura)},
-
-    {"name": "mobile_apps", "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"device": "str opcional", "filtro": "str opcional"},
-     "description": "Apps instaladas en el móvil, con filtro opcional por nombre.",
-     "label": "Listando apps", "handler": _async(_h_apps)},
-
-    {"name": "mobile_tapar", "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"device": "str opcional", "x": "int", "y": "int",
-                    "ref": "str opcional"},
-     "description": "Toco la pantalla del móvil. Mejor con 'ref' (el identificador "
-                    "que devuelve mobile_pantalla) que con coordenadas.",
-     "label": "Tocando la pantalla", "handler": _async(_h_tapar)},
-
-    {"name": "mobile_doble_toque", "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"device": "str opcional", "x": "int", "y": "int"},
-     "description": "Doble toque en unas coordenadas del móvil.",
-     "label": "Dando doble toque", "handler": _async(_h_doble)},
-
-    {"name": "mobile_pulsar_largo", "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"device": "str opcional", "x": "int", "y": "int",
-                    "duracion": "int opcional"},
-     "description": "Mantengo el dedo en unas coordenadas del móvil.",
-     "label": "Mantengo pulsado", "handler": _async(_h_pulsar_largo)},
-
-    {"name": "mobile_deslizar", "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"device": "str opcional",
-                    "direccion": "up/down/left/right", "distancia": "int opcional"},
-     "description": "Deslizo la pantalla del móvil hacia un lado.",
-     "label": "Deslizando", "handler": _async(_h_deslizar)},
-
-    {"name": "mobile_escribir", "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"texto": "str", "device": "str opcional",
-                    "enviar": "bool opcional"},
-     "description": "Escribo texto en el móvil donde esté el cursor.",
-     "label": "Escribiendo", "handler": _async(_h_escribir)},
-
-    {"name": "mobile_boton", "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"boton": "HOME/BACK/VOLUME_UP/VOLUME_DOWN/ENTER...",
-                    "device": "str opcional"},
-     "description": "Pulso un botón físico del móvil (inicio, atrás, volumen...).",
-     "label": "Pulsando un botón", "handler": _async(_h_boton)},
-
-    {"name": "mobile_app", "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"paquete": "str (nombre del paquete)",
-                    "accion": "abrir/cerrar", "device": "str opcional"},
-     "description": "Abro o cierro una app del móvil por su nombre de paquete.",
-     "label": "Abriendo la app", "handler": _async(_h_app)},
-
-    {"name": "mobile_url", "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"url": "str", "device": "str opcional"},
-     "description": "Abro una web en el navegador del móvil.",
-     "label": "Abriendo la web", "handler": _async(_h_url)},
-
-    {"name": "mobile_primer_plano", "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"device": "str opcional"},
-     "description": "Qué app está abierta ahora mismo en el móvil.",
-     "label": "Mirando qué está abierto", "handler": _async(_h_primer_plano)},
-
-    {"name": "mobile_pegador", "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"texto": "str opcional", "device": "str opcional"},
-     "description": "Leo el portapapeles del móvil, o copio un texto en él. Solo "
-                    "si me lo pides: suele llevar contraseñas.",
-     "label": "Mirando el portapapeles", "handler": _async(_h_pegador)},
-
-    {"name": "mobile_ubicacion", "risk_level": "high",
-     "requires_confirmation": True,
-     "confirm_text": "¿Fingo la posición GPS del móvil?",
-     "parameters": {"latitud": "float", "longitud": "float",
-                    "device": "str opcional"},
-     "description": "Cambio la posición que dice el móvil. Sin coordenadas lo limpio.",
-     "label": "Cambiando la ubicación", "handler": _async(_h_ubicacion)},
-
-    {"name": "mobile_logs", "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"limite": "int opcional", "filtro": "str opcional",
-                    "device": "str opcional"},
-     "description": "Registro del sistema del móvil (logcat en Android).",
-     "label": "Leyendo el registro", "handler": _async(_h_logs)},
-
-    {"name": "mobile_girar", "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"orientacion": "portrait/landscape", "device": "str opcional"},
-     "description": "Giro la pantalla del móvil.",
-     "label": "Girando el móvil", "handler": _async(_h_girar)},
-
-    {"name": "mobile_instalar", "risk_level": "high",
-     "requires_confirmation": True,
-     "confirm_text": "¿Instalo ese fichero en el móvil?",
-     "parameters": {"fichero": "str (ruta del .apk)", "device": "str opcional"},
-     "description": "Instalo un .apk desde el ordenador en el móvil.",
-     "label": "Instalando en el móvil", "handler": _async(_h_instalar)},
+    {
+        "name": "mobile_dispositivos",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Móviles y tablets que puedo controlar ahora mismo, y si adb los ve.",
+        "label": "Mirando el móvil",
+        "handler": _async(_h_dispositivos),
+    },
+    {
+        "name": "mobile_pantalla",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"device": "str opcional", "formato": "str opcional"},
+        "description": "Qué hay ahora en la pantalla del móvil: elementos con sus "
+        "coordenadas y referencias. Es lo primero que hay que mirar "
+        "antes de tocar nada.",
+        "label": "Leyendo la pantalla",
+        "handler": _async(_h_pantalla),
+    },
+    {
+        "name": "mobile_pantalla_info",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"device": "str opcional"},
+        "description": "Tamaño en píxeles y orientación del móvil.",
+        "label": "Midiendo la pantalla",
+        "handler": _async(_h_pantalla_info),
+    },
+    {
+        "name": "mobile_captura",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"device": "str opcional"},
+        "description": "Guardo una foto de la pantalla del móvil y te digo dónde está el fichero.",
+        "label": "Capturando la pantalla",
+        "handler": _async(_h_captura),
+    },
+    {
+        "name": "mobile_apps",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"device": "str opcional", "filtro": "str opcional"},
+        "description": "Apps instaladas en el móvil, con filtro opcional por nombre.",
+        "label": "Listando apps",
+        "handler": _async(_h_apps),
+    },
+    {
+        "name": "mobile_tapar",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {
+            "device": "str opcional",
+            "x": "int",
+            "y": "int",
+            "ref": "str opcional",
+        },
+        "description": "Toco la pantalla del móvil. Mejor con 'ref' (el identificador "
+        "que devuelve mobile_pantalla) que con coordenadas.",
+        "label": "Tocando la pantalla",
+        "handler": _async(_h_tapar),
+    },
+    {
+        "name": "mobile_doble_toque",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {"device": "str opcional", "x": "int", "y": "int"},
+        "description": "Doble toque en unas coordenadas del móvil.",
+        "label": "Dando doble toque",
+        "handler": _async(_h_doble),
+    },
+    {
+        "name": "mobile_pulsar_largo",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {
+            "device": "str opcional",
+            "x": "int",
+            "y": "int",
+            "duracion": "int opcional",
+        },
+        "description": "Mantengo el dedo en unas coordenadas del móvil.",
+        "label": "Mantengo pulsado",
+        "handler": _async(_h_pulsar_largo),
+    },
+    {
+        "name": "mobile_deslizar",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {
+            "device": "str opcional",
+            "direccion": "up/down/left/right",
+            "distancia": "int opcional",
+        },
+        "description": "Deslizo la pantalla del móvil hacia un lado.",
+        "label": "Deslizando",
+        "handler": _async(_h_deslizar),
+    },
+    {
+        "name": "mobile_escribir",
+        "risk_level": "high",
+        "requires_confirmation": True,
+        "parameters": {
+            "texto": "str",
+            "device": "str opcional",
+            "enviar": "bool opcional",
+        },
+        "description": "Escribo texto en el móvil donde esté el cursor.",
+        "label": "Escribiendo",
+        "handler": _async(_h_escribir),
+    },
+    {
+        "name": "mobile_boton",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {
+            "boton": "HOME/BACK/VOLUME_UP/VOLUME_DOWN/ENTER...",
+            "device": "str opcional",
+        },
+        "description": "Pulso un botón físico del móvil (inicio, atrás, volumen...).",
+        "label": "Pulsando un botón",
+        "handler": _async(_h_boton),
+    },
+    {
+        "name": "mobile_app",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {
+            "paquete": "str (nombre del paquete)",
+            "accion": "abrir/cerrar",
+            "device": "str opcional",
+        },
+        "description": "Abro o cierro una app del móvil por su nombre de paquete.",
+        "label": "Abriendo la app",
+        "handler": _async(_h_app),
+    },
+    {
+        "name": "mobile_url",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {"url": "str", "device": "str opcional"},
+        "description": "Abro una web en el navegador del móvil.",
+        "label": "Abriendo la web",
+        "handler": _async(_h_url),
+    },
+    {
+        "name": "mobile_primer_plano",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"device": "str opcional"},
+        "description": "Qué app está abierta ahora mismo en el móvil.",
+        "label": "Mirando qué está abierto",
+        "handler": _async(_h_primer_plano),
+    },
+    {
+        "name": "mobile_pegador",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {"texto": "str opcional", "device": "str opcional"},
+        "description": "Leo el portapapeles del móvil, o copio un texto en él. Solo "
+        "si me lo pides: suele llevar contraseñas.",
+        "label": "Mirando el portapapeles",
+        "handler": _async(_h_pegador),
+    },
+    {
+        "name": "mobile_ubicacion",
+        "risk_level": "high",
+        "requires_confirmation": True,
+        "confirm_text": "¿Fingo la posición GPS del móvil?",
+        "parameters": {
+            "latitud": "float",
+            "longitud": "float",
+            "device": "str opcional",
+        },
+        "description": "Cambio la posición que dice el móvil. Sin coordenadas lo limpio.",
+        "label": "Cambiando la ubicación",
+        "handler": _async(_h_ubicacion),
+    },
+    {
+        "name": "mobile_logs",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {
+            "limite": "int opcional",
+            "filtro": "str opcional",
+            "device": "str opcional",
+        },
+        "description": "Registro del sistema del móvil (logcat en Android).",
+        "label": "Leyendo el registro",
+        "handler": _async(_h_logs),
+    },
+    {
+        "name": "mobile_girar",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {"orientacion": "portrait/landscape", "device": "str opcional"},
+        "description": "Giro la pantalla del móvil.",
+        "label": "Girando el móvil",
+        "handler": _async(_h_girar),
+    },
+    {
+        "name": "mobile_instalar",
+        "risk_level": "high",
+        "requires_confirmation": True,
+        "confirm_text": "¿Instalo ese fichero en el móvil?",
+        "parameters": {"fichero": "str (ruta del .apk)", "device": "str opcional"},
+        "description": "Instalo un .apk desde el ordenador en el móvil.",
+        "label": "Instalando en el móvil",
+        "handler": _async(_h_instalar),
+    },
 ]

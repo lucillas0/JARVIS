@@ -7,8 +7,11 @@ ni se envía nada.
 
 comprobar_mensajes_nuevos() se usa desde el Modo Despertar y bajo demanda.
 """
+
 import logging
 import subprocess
+
+from errores import silenciado
 
 log = logging.getLogger("integrations.whatsapp")
 
@@ -21,13 +24,20 @@ def app_running() -> bool:
             # UTF-8: sin errors= el hilo lector moria y stdout llegaba a None,
             # con lo que esta funcion daba False siempre y el puente de
             # WhatsApp no arrancaba nunca.
-            r = subprocess.run(["tasklist", "/FI", f"IMAGENAME eq {img}"],
-                               capture_output=True, text=True, timeout=10,
-                               encoding="utf-8", errors="replace",
-                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
+            r = subprocess.run(
+                ["tasklist", "/FI", f"IMAGENAME eq {img}"],
+                capture_output=True,
+                text=True,
+                timeout=10,
+                encoding="utf-8",
+                errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                check=False,
+            )
             if img in (r.stdout or ""):
                 return True
-        except Exception:
+        except Exception as _exc:
+            silenciado(_exc, "integrations/whatsapp.py.app_running")
             continue
     return False
 
@@ -38,12 +48,14 @@ def read_recent_chat() -> list[dict]:
         return []
     try:
         from pywinauto import Desktop
+
         windows = Desktop(backend="uia").windows()
         for w in windows:
             if "whatsapp" in w.window_text().lower():
                 elements = w.descendants(control_type="Text")
-                lines = [e.window_text().strip() for e in elements
-                         if e.window_text().strip()]
+                lines = [
+                    e.window_text().strip() for e in elements if e.window_text().strip()
+                ]
                 # Reconstruir pares probable (nombre del contacto: mensaje) es
                 # propenso a errores, así que devolvemos las últimas 12 líneas visibles.
                 recent = lines[-12:]
@@ -65,6 +77,7 @@ def unread_summary() -> dict:
 def open_web() -> dict:
     """Abre WhatsApp Web en el navegador predeterminado (sesión del señor)."""
     import webbrowser
+
     url = "https://web.whatsapp.com"
     try:
         webbrowser.open(url, new=2)
@@ -77,20 +90,24 @@ def read_web_window() -> list[dict]:
     """Lee (sin interactuar) el texto visible de una ventana con WhatsApp Web."""
     try:
         from pywinauto import Desktop
+
         wins = Desktop(backend="uia").windows()
         for w in wins:
             try:
                 title = (w.window_text() or "").lower()
-            except Exception:
+            except Exception as _exc:
+                silenciado(_exc, "integrations/whatsapp.py.read_web_window")
                 continue
             if "whatsapp" not in title:
                 continue
             try:
                 elements = w.descendants(control_type="Text")
-            except Exception:
+            except Exception as _exc:
+                silenciado(_exc, "integrations/whatsapp.py.read_web_window")
                 continue
-            lines = [e.window_text().strip() for e in elements
-                     if e.window_text().strip()]
+            lines = [
+                e.window_text().strip() for e in elements if e.window_text().strip()
+            ]
             recent = [l for l in lines[-18:] if len(l) > 1]
             if recent:
                 return [{"line": l} for l in recent]
@@ -114,5 +131,6 @@ def read_anywhere() -> dict:
 def recent_notifications() -> list[dict]:
     """Comprueba notificaciones recientes de WhatsApp (WNS) registradas por JARVIS."""
     from memory import sqlite_store as db
+
     rows = db.search_messages("whatsapp", limit=5)
     return rows

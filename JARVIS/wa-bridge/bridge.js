@@ -44,6 +44,39 @@ if (!OWNER) {
   process.exit(3);
 }
 
+// Token de sesion del cerebro.
+//
+// /wa pide token desde que la API se cerro: sin el, el puente se comia un
+// 401 en cada mensaje y el usuario recibia siempre "no alcanzo al cerebro".
+// Se lee de WA_TOKEN, de WA_TOKEN_FILE, o de donde vive el token del
+// cerebro (que es el mismo que se usa para entrar en el panel).
+function brainToken() {
+  const env = (process.env.WA_TOKEN || '').trim();
+  if (env) return env;
+  const candidatos = [];
+  if (process.env.WA_TOKEN_FILE) candidatos.push(process.env.WA_TOKEN_FILE);
+  if (process.env.JARVIS_DATA_DIR) {
+    candidatos.push(path.join(process.env.JARVIS_DATA_DIR, 'jarvis.token'));
+  }
+  if (process.env.APPDATA) {
+    candidatos.push(path.join(process.env.APPDATA, 'JARVIS', 'brain-data', 'jarvis.token'));
+  }
+  candidatos.push('/data/jarvis.token');
+  for (const c of candidatos) {
+    try {
+      const v = fs.readFileSync(c, 'utf8').trim();
+      if (v) return v;
+    } catch { /* no esta en ese sitio: se prueba el siguiente */ }
+  }
+  return '';
+}
+
+const TOKEN = brainToken();
+if (!TOKEN) {
+  console.warn('Aviso: no encuentro el token del cerebro. Wa pondra WA_TOKEN o');
+  console.warn('WA_TOKEN_FILE, o dejara el token donde el cerebro lo guarda.');
+}
+
 const sentIds = new Set(); // ids enviados por el puente (ecos a ignorar)
 const MAX_SENT_IDS = 500;
 
@@ -83,9 +116,11 @@ async function askBrain(payload) {
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), BRAIN_TIMEOUT_MS);
   try {
+    const cabeceras = { 'Content-Type': 'application/json' };
+    if (TOKEN) cabeceras['X-Jarvis-Token'] = TOKEN;
     const res = await fetch(`${BRAIN_URL}/wa`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: cabeceras,
       body: JSON.stringify(payload),
       signal: ctrl.signal,
     });

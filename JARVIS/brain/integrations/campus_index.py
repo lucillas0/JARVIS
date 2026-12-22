@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Índice del campus: TODO lo del Moodle del señor,_barato y al instante.
 
 La página de "Mis cursos" carga los cursos por JavaScript, así que no valía
@@ -15,6 +14,7 @@ Qué indexa de cada curso:
   - avisos
   - entregas próximas
 """
+
 from __future__ import annotations
 
 import json
@@ -44,12 +44,15 @@ _RUIDO = re.compile(
     r"cambiar|editar|eliminar|descargar|mover|ajustes|ayuda|buscar|"
     r"informe general|informe del usuario|registro de notas|"
     r"todo|no hay|sin|atención|importante|descripción|calendario|"
-    r"índice|volver|continuar|atrás|siguiente|anterior)$", re.I)
+    r"índice|volver|continuar|atrás|siguiente|anterior)$",
+    re.IGNORECASE,
+)
 
 
 def _ruta() -> str:
     try:
         from config import DATA_DIR
+
         base = str(DATA_DIR)
     except Exception:
         base = os.path.expandvars(r"%APPDATA%\JARVIS\brain-data")
@@ -62,6 +65,7 @@ def _ruta() -> str:
 def _ajax(metodo: str, args: dict) -> dict:
     """Llama al servicio interno del Moodle y devuelve su 'data'."""
     from integrations import campus
+
     s = campus._client()
     if s is None:
         return {}
@@ -74,9 +78,12 @@ def _ajax(metodo: str, args: dict) -> dict:
         return {}
     cuerpo = json.dumps([{"index": 0, "methodname": metodo, "args": args}])
     try:
-        r = s.post(campus.base_url() + "/lib/ajax/service.php?sesskey=" + sk,
-                   data=cuerpo, timeout=25,
-                   headers={"Content-Type": "application/json"})
+        r = s.post(
+            campus.base_url() + "/lib/ajax/service.php?sesskey=" + sk,
+            data=cuerpo,
+            timeout=25,
+            headers={"Content-Type": "application/json"},
+        )
         d = r.json()
     except Exception as e:
         log.debug("campus ajax %s: %s", metodo, e)
@@ -87,37 +94,42 @@ def _ajax(metodo: str, args: dict) -> dict:
         exc = d[0].get("exception") or {}
         log.debug("campus ajax %s: %s", metodo, exc.get("message", "error"))
         return {}
-    return (d[0].get("data") or {})
+    return d[0].get("data") or {}
 
 
 def cursos() -> list[dict]:
     """Los cursos matriculados: [{id, fullname, shortname, progress}]."""
-    d = _ajax("core_course_get_enrolled_courses_by_timeline_classification",
-              {"classification": "all", "limit": 100, "offset": 0,
-               "sort": "fullname"})
+    d = _ajax(
+        "core_course_get_enrolled_courses_by_timeline_classification",
+        {"classification": "all", "limit": 100, "offset": 0, "sort": "fullname"},
+    )
     out = []
     for c in d.get("courses", []) or []:
         cid = c.get("id")
         if not cid:
             continue
-        out.append({
-            "id": int(cid),
-            "nombre": str(c.get("fullname") or c.get("shortname") or cid),
-            "corto": str(c.get("shortname") or ""),
-            "progreso": c.get("progress"),
-            "url": f"/course/view.php?id={cid}",
-        })
+        out.append(
+            {
+                "id": int(cid),
+                "nombre": str(c.get("fullname") or c.get("shortname") or cid),
+                "corto": str(c.get("shortname") or ""),
+                "progreso": c.get("progress"),
+                "url": f"/course/view.php?id={cid}",
+            }
+        )
     return out
 
 
 def _texto(html: str, desde_ruta: str | None = None) -> list[str]:
     """Texto útil de una página del Moodle, sin menú ni migas."""
-    sin = re.sub(r"<script.*?</script>", " ", html or "", flags=re.S | re.I)
-    sin = re.sub(r"<style.*?</style>", " ", sin, flags=re.S | re.I)
+    sin = re.sub(
+        r"<script.*?</script>", " ", html or "", flags=re.DOTALL | re.IGNORECASE
+    )
+    sin = re.sub(r"<style.*?</style>", " ", sin, flags=re.DOTALL | re.IGNORECASE)
     if desde_ruta:
-        m = re.search(desde_ruta, sin, re.S | re.I)
+        m = re.search(desde_ruta, sin, re.DOTALL | re.IGNORECASE)
         if m:
-            sin = sin[m.start():]
+            sin = sin[m.start() :]
     txt = re.sub(r"<[^>]+>", "\n", sin)
     out: list[str] = []
     vistos: set = set()
@@ -140,33 +152,47 @@ def _secciones_curso(html: str) -> list[dict]:
     for m in re.finditer(r'name="(?:collapse|expand)-?all"', html):
         break
     # Moodle 4: los enlaces de sección llevan "course/view.php?id=..#section-N"
-    for m in re.finditer(r'<a[^>]+href="[^"]*#section-(\d+)"[^>]*>(.*?)</a>',
-                         html, re.S | re.I):
+    for m in re.finditer(
+        r'<a[^>]+href="[^"]*#section-(\d+)"[^>]*>(.*?)</a>',
+        html,
+        re.DOTALL | re.IGNORECASE,
+    ):
         nombre = re.sub(r"<[^>]+>", " ", m.group(2))
         nombre = re.sub(r"\s+", " ", nombre).strip()
         if nombre and len(nombre) > 2:
-            out.append({"tipo": "seccion", "n": int(m.group(1)),
-                        "nombre": nombre[:120]})
-    for m in re.finditer(r'<a[^>]+href="([^"]*mod/[a-z]+/[^"]+)"[^>]*>(.*?)</a>',
-                         html, re.S | re.I):
+            out.append(
+                {"tipo": "seccion", "n": int(m.group(1)), "nombre": nombre[:120]}
+            )
+    for m in re.finditer(
+        r'<a[^>]+href="([^"]*mod/[a-z]+/[^"]+)"[^>]*>(.*?)</a>',
+        html,
+        re.DOTALL | re.IGNORECASE,
+    ):
         href, txt = m.group(1), m.group(2)
         nombre = re.sub(r"<[^>]+>", " ", txt)
         nombre = re.sub(r"\s+", " ", nombre).strip()
         if not nombre or len(nombre) < 3:
             continue
         tipo = re.search(r"/mod/([a-z]+)/", href)
-        out.append({"tipo": tipo.group(1) if tipo else "actividad",
-                    "nombre": nombre[:140], "url": href})
+        out.append(
+            {
+                "tipo": tipo.group(1) if tipo else "actividad",
+                "nombre": nombre[:140],
+                "url": href,
+            }
+        )
     return out
 
 
 def _notas_curso(html: str) -> list[dict]:
     """Notas del curso desde la tabla del libro de calificaciones."""
     out = []
-    for m in re.finditer(r"<tr[^>]*>(.*?)</tr>", html, re.S):
+    for m in re.finditer(r"<tr[^>]*>(.*?)</tr>", html, re.DOTALL):
         fila = m.group(1)
-        celdas = [re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", c)).strip()
-                  for c in re.findall(r"<td[^>]*>(.*?)</td>", fila, re.S)]
+        celdas = [
+            re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", c)).strip()
+            for c in re.findall(r"<td[^>]*>(.*?)</td>", fila, re.DOTALL)
+        ]
         celdas = [c for c in celdas if c]
         if len(celdas) < 2:
             continue
@@ -175,7 +201,9 @@ def _notas_curso(html: str) -> list[dict]:
             continue
         nota = ""
         for c in celdas[1:]:
-            if re.fullmatch(r"[-+]?\d+([.,]\d+)?%?|sin nota|no[-\s]?presentado", c, re.I):
+            if re.fullmatch(
+                r"[-+]?\d+([.,]\d+)?%?|sin nota|no[-\s]?presentado", c, re.IGNORECASE
+            ):
                 nota = c
                 break
         out.append({"item": nombre[:120], "nota": nota or "sin nota"})
@@ -184,25 +212,39 @@ def _notas_curso(html: str) -> list[dict]:
 
 def _tareas_curso(html: str) -> list[dict]:
     out = []
-    for m in re.finditer(r'<a[^>]+href="([^"]*mod/assign/view\.php\?id=\d+)"[^>]*>(.*?)</a>',
-                         html, re.S | re.I):
+    for m in re.finditer(
+        r'<a[^>]+href="([^"]*mod/assign/view\.php\?id=\d+)"[^>]*>(.*?)</a>',
+        html,
+        re.DOTALL | re.IGNORECASE,
+    ):
         nombre = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", m.group(2))).strip()
         if nombre:
             out.append({"nombre": nombre[:140], "url": m.group(1)})
-    for m in re.finditer(r'<a[^>]+href="([^"]*mod/(?:quiz|forum|page|resource|url|lesson|assign)/view\.php\?id=\d+)"[^>]*>(.*?)</a>',
-                         html, re.S | re.I):
+    for m in re.finditer(
+        r'<a[^>]+href="([^"]*mod/(?:quiz|forum|page|resource|url|lesson|assign)/view\.php\?id=\d+)"[^>]*>(.*?)</a>',
+        html,
+        re.DOTALL | re.IGNORECASE,
+    ):
         nombre = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", m.group(2))).strip()
         if nombre and not any(t["nombre"] == nombre for t in out):
             tipo = re.search(r"/mod/([a-z]+)/", m.group(1))
-            out.append({"nombre": nombre[:140], "url": m.group(1),
-                        "tipo": tipo.group(1) if tipo else "actividad"})
+            out.append(
+                {
+                    "nombre": nombre[:140],
+                    "url": m.group(1),
+                    "tipo": tipo.group(1) if tipo else "actividad",
+                }
+            )
     return out
 
 
 def _avisos(html: str) -> list[dict]:
     out = []
-    for m in re.finditer(r'<a[^>]+href="([^"]*mod/forum/view\.php\?id=\d+)"[^>]*>(.*?)</a>',
-                         html, re.S | re.I):
+    for m in re.finditer(
+        r'<a[^>]+href="([^"]*mod/forum/view\.php\?id=\d+)"[^>]*>(.*?)</a>',
+        html,
+        re.DOTALL | re.IGNORECASE,
+    ):
         nombre = re.sub(r"\s+", " ", re.sub(r"<[^>]+>", " ", m.group(2))).strip()
         if nombre and len(nombre) > 3:
             out.append({"nombre": nombre[:140], "url": m.group(1)})
@@ -229,16 +271,19 @@ def construir(forzar: bool = False) -> dict:
     if not forzar and os.path.exists(ruta):
         try:
             if (time.time() - os.path.getmtime(ruta)) < _CACHE_HORAS * 3600:
-                with open(ruta, "r", encoding="utf-8") as f:
+                with open(ruta, encoding="utf-8") as f:
                     _idx = json.load(f)
                 _idx_mtime = time.time()
                 return _idx
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "integrations/campus_index.py.modulo")
     if not _build_lock.acquire(blocking=False):
         return _idx or {}
     try:
         from integrations import campus
+
         indice = {
             "generado": time.time(),
             "generado_txt": time.strftime("%d/%m/%Y %H:%M"),
@@ -276,8 +321,7 @@ def construir(forzar: bool = False) -> dict:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(indice, f, ensure_ascii=False, indent=1)
             os.replace(tmp, ruta)
-            log.info("campus: índice listo con %d cursos",
-                     len(indice["cursos"]))
+            log.info("campus: índice listo con %d cursos", len(indice["cursos"]))
         except Exception as e:
             log.debug("campus: no pude guardar el índice: %s", e)
         return indice
@@ -290,24 +334,31 @@ def _entregas(indice: dict) -> list[dict]:
     out = []
     for ficha in indice.get("cursos", {}).values():
         for t in ficha.get("tareas", []):
-            out.append({"curso": ficha.get("nombre", ""),
-                        "tarea": t.get("nombre", ""),
-                        "url": t.get("url", "")})
+            out.append(
+                {
+                    "curso": ficha.get("nombre", ""),
+                    "tarea": t.get("nombre", ""),
+                    "url": t.get("url", ""),
+                }
+            )
     return out[:40]
 
 
 def refrescar() -> None:
     """Rehace el índice en segundo plano, sin molestar a nadie."""
+
     def _t():
         try:
             construir(forzar=True)
         except Exception as e:
             log.debug("campus refresh: %s", e)
+
     threading.Thread(target=_t, name="campus-refresh", daemon=True).start()
 
 
 def indexar_al_arrancar() -> None:
     """Arranca el indexado en segundo plano, o al menos carga la caché."""
+
     def _t():
         try:
             if not _idx:
@@ -315,6 +366,7 @@ def indexar_al_arrancar() -> None:
             refrescar()
         except Exception as e:
             log.debug("campus index start: %s", e)
+
     threading.Thread(target=_t, name="campus-index", daemon=True).start()
 
 
@@ -326,8 +378,10 @@ def resumen() -> str:
     idx = construir()
     cs = idx.get("cursos", {})
     if not cs:
-        return ("No veo ningún curso en su Moodle, señor. "
-                "Puede que aún no esté matriculado en ninguno.")
+        return (
+            "No veo ningún curso en su Moodle, señor. "
+            "Puede que aún no esté matriculado en ninguno."
+        )
     lineas = []
     for f in cs.values():
         extra = []
@@ -339,8 +393,10 @@ def resumen() -> str:
             extra.append(f"{len(f['secciones'])} secciones")
         sufijo = (" (" + ", ".join(extra) + ")") if extra else ""
         lineas.append(f"  · {f.get('nombre', '')}{sufijo}")
-    return (f"Usted tiene {len(cs)} cursos en el Moodle, señor "
-            f"(índice del {idx.get('generado_txt', '?')}):\n" + "\n".join(lineas))
+    return (
+        f"Usted tiene {len(cs)} cursos en el Moodle, señor "
+        f"(índice del {idx.get('generado_txt', '?')}):\n" + "\n".join(lineas)
+    )
 
 
 def _tokens(texto: str) -> set:
@@ -352,6 +408,7 @@ def _tokens(texto: str) -> set:
     Se aceptan dígitos porque las unidades se llaman "UD1", "UD2"...
     """
     import unicodedata
+
     t = unicodedata.normalize("NFKD", (texto or "").lower())
     t = "".join(c for c in t if not unicodedata.combining(c))
     t = t.replace("\u00e7", "c")
@@ -359,7 +416,7 @@ def _tokens(texto: str) -> set:
     for p in re.findall(r"[a-z0-9][a-z0-9]{1,}", t):
         out.add(p)
         if len(p) > 3 and p.endswith("s"):
-            out.add(p[:-1])        # "redes" -> "rede"
+            out.add(p[:-1])  # "redes" -> "rede"
     return out
 
 
@@ -421,20 +478,30 @@ def _buscar_palabras(idx: dict, palabras: list, limite: int) -> list[dict]:
     for ficha in idx.get("cursos", {}).values():
         cn = ficha.get("nombre", "")
         if _casa(cn):
-            out.append({"tipo": "curso", "curso": cn,
-                        "texto": cn, "url": ficha.get("url", "")})
-        for clave, etiqueta in (("secciones", "sección"), ("tareas", "actividad"),
-                                ("avisos", "aviso"), ("notas", "nota")):
+            out.append(
+                {"tipo": "curso", "curso": cn, "texto": cn, "url": ficha.get("url", "")}
+            )
+        for clave, etiqueta in (
+            ("secciones", "sección"),
+            ("tareas", "actividad"),
+            ("avisos", "aviso"),
+            ("notas", "nota"),
+        ):
             for it in ficha.get(clave, []):
                 nombre = it.get("nombre") or it.get("item") or ""
                 if not nombre or not _casa(nombre):
                     continue
                 if any(o["texto"] == nombre and o["curso"] == cn for o in out):
                     continue
-                out.append({"tipo": etiqueta, "curso": cn,
-                            "texto": nombre[:160],
-                            "url": it.get("url", "") or ficha.get("url", ""),
-                            "nota": it.get("nota", "")})
+                out.append(
+                    {
+                        "tipo": etiqueta,
+                        "curso": cn,
+                        "texto": nombre[:160],
+                        "url": it.get("url", "") or ficha.get("url", ""),
+                        "nota": it.get("nota", ""),
+                    }
+                )
     return out[:limite]
 
 
@@ -445,7 +512,7 @@ def detalle(curso: str) -> str:
     elegido = None
     for ficha in idx.get("cursos", {}).values():
         nombre = ficha.get("nombre", "")
-        if (q and (q in nombre.lower() or q == str(ficha.get("id")))):
+        if q and (q in nombre.lower() or q == str(ficha.get("id"))):
             elegido = ficha
             break
     if elegido is None:
@@ -459,19 +526,29 @@ def detalle(curso: str) -> str:
     if elegido is None:
         return f"No encuentro un curso llamado «{curso}», señor."
     ficha = elegido
-    partes = [f"El curso «{ficha.get('nombre', '')}», señor "
-              f"({idx.get('url_mis_cursos', '')} → curso {ficha.get('id')})."]
+    partes = [
+        (
+            f"El curso «{ficha.get('nombre', '')}», señor "
+            f"({idx.get('url_mis_cursos', '')} → curso {ficha.get('id')})."
+        )
+    ]
     if ficha.get("secciones"):
-        partes.append("  Secciones y actividades: "
-                      + ", ".join(s.get("nombre", "") for s in ficha["secciones"][:14]))
+        partes.append(
+            "  Secciones y actividades: "
+            + ", ".join(s.get("nombre", "") for s in ficha["secciones"][:14])
+        )
     if ficha.get("tareas"):
-        partes.append("  Actividades: "
-                      + ", ".join(t.get("nombre", "") for t in ficha["tareas"][:14]))
+        partes.append(
+            "  Actividades: "
+            + ", ".join(t.get("nombre", "") for t in ficha["tareas"][:14])
+        )
     if ficha.get("notas"):
-        partes.append("  Notas: "
-                      + ", ".join(f"{n['item']} = {n['nota']}"
-                                  for n in ficha["notas"][:14]))
+        partes.append(
+            "  Notas: "
+            + ", ".join(f"{n['item']} = {n['nota']}" for n in ficha["notas"][:14])
+        )
     if ficha.get("avisos"):
-        partes.append("  Avisos: "
-                      + ", ".join(a.get("nombre", "") for a in ficha["avisos"][:8]))
+        partes.append(
+            "  Avisos: " + ", ".join(a.get("nombre", "") for a in ficha["avisos"][:8])
+        )
     return "\n".join(partes)

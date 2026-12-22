@@ -1,0 +1,37 @@
+# Dependencias minimas para CORRER LAS PRUEBAS en la CI.
+#
+# No es el requirements.txt de la instalacion: aqui no hace falta ni el
+# escritorio (pywin32, winauto, comtypes), ni el audio (sounddevice,
+# piper-tts), ni los modelos locales (torch, transformers, onnxruntime,
+# openwakeword), ni spacy/stanza.
+#
+# Razon: TODAS esas librerias se importan de forma perezosa, DENTRO de la
+# funcion que las usa. Es decir, el cerebro arranca y se puede probar sin
+# ellas. Y la CI no necesita 2 GB de torch para comprobar que el codigo
+# compila y que la seguridad se respeta: necesita seconds.
+#
+# Lo que si hace falta son las del servidor, porque FastAPI, el websocket y
+# la base de datos se usan en casi todas las pruebas.
+
+# --- Servidor y websocket ----------------------------------------------------
+fastapi>=0.115
+uvicorn>=0.30
+websockets>=13
+pydantic>=2.8
+python-dotenv>=1.0
+httpx>=0.27
+requests>=2.32
+
+# --- Modelos (se importan perezosos, pero los registry los listan) ---------
+groq>=0.11
+openai>=1.40
+
+# --- Memoria y busqueda semantica -------------------------------------------
+numpy>=1.26
+qdrant-client>=1.9
+
+# --- Ficheros, red y sistema --------------------------------------------------
+Pillow>=10.0
+pypdf>=4.0
+paramiko>=3.4
+psutil>=5.9

@@ -1,0 +1,7 @@
+# El `opencode.json` que JARVIS escribe en la carpeta del agente y en su
+# propio cerebro es un FICHERO DE EJECUCION, no codigo fuente: lo genera
+# `opencode_cli.escribir_politica()` con los permisos de cada caso.
+#
+# No se versiona, igual que no se versiona la base de datos ni los datos de
+# los proyectos del agente.
+opencode.json

@@ -20,13 +20,14 @@ Submódulos
     health.py    CONNECTED / DISCONNECTED / AUTH_ERROR / RATE_LIMITED / ERROR
     routes.py    /api/ai/*
 """
+
 from __future__ import annotations
 
 import logging
 
 log = logging.getLogger("brain.ai")
 
-__all__ = ["gateway", "errors", "registry", "stats", "health"]
+__all__ = ["errors", "gateway", "health", "registry", "stats"]
 
 
 def obtener():

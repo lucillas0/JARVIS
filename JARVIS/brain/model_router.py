@@ -7,14 +7,13 @@
 Fallback offline: Ollama (modelo local pequeño) cuando fallan los tres o no hay
 internet. JARVIS nunca se queda mudo.
 """
-import base64
-import io
+
 import json
 import logging
 import time
 import urllib.error
 import urllib.request
-from typing import Optional
+from typing import ClassVar
 
 from config import Config
 
@@ -35,17 +34,19 @@ def _groq_enfriado(veces: int) -> float:
     """Espera tras un 429: 45 s, 90, 180... hasta 10 min."""
     return min(_GROQ_ESPERA_MAX, _GROQ_ESPERA_MIN * (2 ** max(0, veces - 1)))
 
+
 # Reloj de la petición en curso. Si está puesto, ninguna llamada HTTP puede
 # pasarse: es lo que evita que una respuesta lenta se convierta en medio
 # minuto de espera para el señor.
 _DEADLINE = 0.0
 
 
-def _queda() -> int:
+def _queda() -> float:
     """Segundos que le quedan a la petición, o 45 si no hay reloj."""
     if not _DEADLINE:
         return 45
-    return max(2, int(_DEADLINE - time.time()))
+    return max(0.001, _DEADLINE - time.time())
+
 
 _ollama_cache = {"t": 0.0, "v": False}
 _OLLAMA_TTL = 8.0
@@ -70,7 +71,6 @@ def _tiene_clave(nombre: str) -> bool:
 class ModelRouter:
     def __init__(self):
         self._groq_client = None
-        self._gemini = None
         self._openrouter = None
         self._provider = "groq"
         # Por qué falló cada proveedor en el último intento.
@@ -95,7 +95,7 @@ class ModelRouter:
     # detalle técnico se queda en el log; aquí solo se dice la causa, porque
     # "mire el registro" no es una respuesta: es devolverle el problema a quien
     # ha preguntado. Y la clave de la API nunca sale de aquí.
-    _MOTIVOS = {
+    _MOTIVOS: ClassVar[dict] = {
         "auth_error": "la clave no es válida o está caducada",
         "rate_limited": "se ha acabado la cuota o hay demasiado tráfico",
         "not_found": "el modelo configurado no existe o ya no está disponible",
@@ -120,47 +120,52 @@ class ModelRouter:
         texto = str(exc).lower()
         if "api key" in texto or "unauthorized" in texto or "forbidden" in texto:
             return self._MOTIVOS["auth_error"]
-        if "connection" in texto or "resolve" in texto or "network" in texto \
-                or "dns" in texto or "unreachable" in texto:
+        if (
+            "connection" in texto
+            or "resolve" in texto
+            or "network" in texto
+            or "dns" in texto
+            or "unreachable" in texto
+        ):
             return "no se le puede alcanzar desde aquí"
         if "rate" in texto or "quota" in texto or "limit" in texto:
             return self._MOTIVOS["rate_limited"]
         return "ha fallado sin motivo claro"
 
     # ---------- clientes (init perezoso, cada proveedor independiente) ----------
+    def invalidar_credenciales(self, cambiadas: set[str]) -> None:
+        if "GROQ_API_KEY" in cambiadas:
+            self._groq_client = None
+        if "OPENROUTER_API_KEY" in cambiadas:
+            self._openrouter = None
+
     def groq(self):
         if self._groq_client is None and Config.GROQ_API_KEY:
             try:
                 from groq import Groq
+
                 # max_retries=0 es importante: por dentro el SDK reintenta
                 # solo cuando hay tiempo, y con un reloj de segundos cada
                 # reintento multiplicaba la espera por dos o por tres. Que
                 # reintente el router, que sabe cuándo le queda tiempo.
-                self._groq_client = Groq(api_key=Config.GROQ_API_KEY,
-                                         max_retries=0)
+                self._groq_client = Groq(api_key=Config.GROQ_API_KEY, max_retries=0)
             except Exception as e:
                 log.warning("Groq client no disponible: %s", e)
         return self._groq_client
-
-    def gemini(self):
-        if self._gemini is None and Config.GEMINI_API_KEY:
-            try:
-                import google.generativeai as genai
-                genai.configure(api_key=Config.GEMINI_API_KEY)
-                self._gemini = genai.GenerativeModel(Config.GEMINI_MODEL_HEAVY)
-            except Exception as e:
-                log.warning("Gemini no disponible: %s", e)
-        return self._gemini
 
     def openrouter(self):
         if self._openrouter is None and Config.OPENROUTER_API_KEY:
             try:
                 from openai import OpenAI
+
                 self._openrouter = OpenAI(
                     base_url="https://openrouter.ai/api/v1",
                     api_key=Config.OPENROUTER_API_KEY,
                     max_retries=0,
-                    default_headers={"HTTP-Referer": "http://localhost:8000", "X-Title": "JARVIS"},
+                    default_headers={
+                        "HTTP-Referer": "http://localhost:8000",
+                        "X-Title": "JARVIS",
+                    },
                 )
             except Exception as e:
                 log.warning("OpenRouter no disponible: %s", e)
@@ -175,7 +180,11 @@ class ModelRouter:
 
     def ollama_cached(self) -> bool:
         """Lee la disponibilidad SIN lanzar un probe en vivo (nunca bloquea)."""
-        return _ollama_cache["v"] if time.time() - _ollama_cache["t"] <= _OLLAMA_TTL else False
+        return (
+            _ollama_cache["v"]
+            if time.time() - _ollama_cache["t"] <= _OLLAMA_TTL
+            else False
+        )
 
     # ---------- llamadas por proveedor ----------
     def _modelo_alterno_groq(self, modelo: str) -> str:
@@ -192,8 +201,9 @@ class ModelRouter:
         """
         try:
             from ai_gateway.providers import groq as _groq_api
+
             modelos = _groq_api.listar_modelos(timeout=8.0)
-        except Exception as e:  # noqa: BLE001
+        except Exception as e:
             log.debug("no se pudo pedir la lista de modelos a Groq: %s", e)
             return ""
         ids = []
@@ -219,10 +229,14 @@ class ModelRouter:
             numeros = [int(n) for n in _re.findall(r"\d+", ident)]
             return (-(max(numeros) if numeros else 0), ident)
 
-        return sorted(ids, key=_clave)[0]
+        return min(ids, key=_clave)
 
-    def _chat_groq(self, messages: list[dict], vision: Optional[str] = None,
-                   model: Optional[str] = None) -> Optional[str]:
+    def _chat_groq(
+        self,
+        messages: list[dict],
+        vision: str | None = None,
+        model: str | None = None,
+    ) -> str | None:
         """Groq por su API oficial, a traves del proveedor del AI Gateway.
 
         Antes esta funcion usaba el SDK de Groq. Ahora el mismo camino lo lleva
@@ -243,11 +257,13 @@ class ModelRouter:
             # contestaba sin problema. Es peor tardar medio minuto que no
             # contestar nada.
             faltan = _GROQ_COOLDOWN - time.time()
-            if (not self._groq_esperado and _DEADLINE
-                    and _queda() > faltan + 5):
+            if not self._groq_esperado and _DEADLINE and _queda() > faltan + 5:
                 self._groq_esperado = True
-                log.info("Groq está en enfriamiento (%.0f s); se espera y se "
-                         "vuelve a intentar", faltan)
+                log.info(
+                    "Groq está en enfriamiento (%.0f s); se espera y se "
+                    "vuelve a intentar",
+                    faltan,
+                )
                 espera = min(faltan, max(0.0, _queda() - 3))
                 if espera > 0:
                     time.sleep(espera)
@@ -263,8 +279,7 @@ class ModelRouter:
         if vision:
             modelo = Config.GROQ_MODEL_VISION or modelo
         try:
-            r = _groq_api.completar(messages, modelo, vision=vision,
-                                    timeout=_queda())
+            r = _groq_api.completar(messages, modelo, vision=vision, timeout=_queda())
         except AIError as e:
             # 429 por cuota (tokens por día o por minuto): se apaga un rato
             # en vez de reintentar y perder el tiempo. El enfriamiento empieza
@@ -283,27 +298,33 @@ class ModelRouter:
                 alterno = self._modelo_alterno_groq(modelo)
                 if alterno:
                     try:
-                        r2 = _groq_api.completar(messages, alterno,
-                                                 vision=vision, timeout=_queda())
+                        r2 = _groq_api.completar(
+                            messages, alterno, vision=vision, timeout=_queda()
+                        )
                     except AIError as e2:
                         if e2.tipo != "rate_limited":
-                            log.warning("Groq: el modelo alterno %s falló: %s",
-                                        alterno, e2)
+                            log.warning(
+                                "Groq: el modelo alterno %s falló: %s", alterno, e2
+                            )
                     else:
-                        log.info("Groq sin cuota en %s; se contesta con %s",
-                                 modelo, alterno)
-                        self._fallo("Groq", f"sin cuota en {modelo}; "
-                                            f"se usó {alterno}")
+                        log.info(
+                            "Groq sin cuota en %s; se contesta con %s", modelo, alterno
+                        )
+                        self._fallo("Groq", f"sin cuota en {modelo}; se usó {alterno}")
                         if _GROQ_PENALTY:
                             _GROQ_PENALTY = 0
                         return r2.get("texto")
                 _GROQ_PENALTY += 1
                 espera = _groq_enfriado(_GROQ_PENALTY)
                 _GROQ_COOLDOWN = time.time() + espera
-                log.warning("Groq sin cuota: %d s de espera (intento %d).",
-                            espera, _GROQ_PENALTY)
-                self._fallo("Groq", f"sin cuota (límite de la API), "
-                                    f"esperando {espera} s")
+                log.warning(
+                    "Groq sin cuota: %d s de espera (intento %d).",
+                    espera,
+                    _GROQ_PENALTY,
+                )
+                self._fallo(
+                    "Groq", f"sin cuota (límite de la API), esperando {espera} s"
+                )
                 return None
             # El prompt no cabe (p. ej. historial con un volcado grande): se
             # reintenta UNA vez con el sistema y los dos ultimos intercambios.
@@ -312,8 +333,11 @@ class ModelRouter:
             if "too large" in str(e).lower() or e.estado == 413:
                 log.warning("Groq: prompt demasiado grande, reintento encogido.")
                 try:
-                    encogido = ([messages[0]] + messages[-4:]
-                                if len(messages) > 5 else messages[-4:])
+                    encogido = (
+                        [messages[0]] + messages[-4:]
+                        if len(messages) > 5
+                        else messages[-4:]
+                    )
                     r = _groq_api.completar(encogido, modelo, timeout=_queda())
                     log.info("Groq OK en %.2fs (encogido)", time.time() - start)
                     _GROQ_PENALTY = 0
@@ -328,10 +352,14 @@ class ModelRouter:
             # segunda llamada falla igual: se avisa y se cae al siguiente
             # proveedor, que es lo que queda bien.
             if e.estado == 400 and "tool" in str(e).lower():
-                log.warning("Groq: el modelo insiste en llamar a una "
-                            "herramienta; se pasa al siguiente proveedor.")
-                self._fallo("Groq", "el modelo pidió usar una herramienta y "
-                                    "este camino no se las pasa")
+                log.warning(
+                    "Groq: el modelo insiste en llamar a una "
+                    "herramienta; se pasa al siguiente proveedor."
+                )
+                self._fallo(
+                    "Groq",
+                    "el modelo pidió usar una herramienta y este camino no se las pasa",
+                )
                 return None
             # Un fallo que no es de cuota no demuestra nada sobre el limite,
             # asi que no se penaliza: se prueba normal.
@@ -346,35 +374,64 @@ class ModelRouter:
             _GROQ_PENALTY = 0
         return r.get("texto")
 
-
-    def _chat_gemini(self, messages: list[dict], vision: Optional[str] = None) -> Optional[str]:
-        model = self.gemini()
-        if not model:
+    def _chat_gemini(
+        self, messages: list[dict], vision: str | None = None
+    ) -> str | None:
+        """Gemini por REST (sin SDK: faltaba en muchas instalaciones y el
+        respaldo quedaba muerto sin avisar). Si un modelo está saturado o ya
+        no existe, se prueba el siguiente."""
+        if not Config.GEMINI_API_KEY:
             return None
+        system = "\n\n".join(
+            str(m["content"]) for m in messages if m.get("role") == "system"
+        )
+        contents = [
+            {
+                "role": "model" if m["role"] == "assistant" else "user",
+                "parts": [{"text": str(m["content"])}],
+            }
+            for m in messages
+            if m.get("role") != "system"
+        ]
+        if vision and contents:
+            contents[-1]["parts"].append(
+                {"inline_data": {"mime_type": "image/png", "data": vision}}
+            )
+        cuerpo = {"contents": contents}
+        if system:
+            cuerpo["system_instruction"] = {"parts": [{"text": system}]}
+        datos = json.dumps(cuerpo).encode("utf-8")
         start = time.time()
-        try:
-            # Sin timeout generate_content puede colgarse para siempre y dejar
-            # a JARVIS en "thinking" eternamente. 45s como el resto.
-            req_opts = {"timeout": _queda()}
-            if vision:
-                image = _load_image_for_gemini(vision)
-                response = model.generate_content([messages[-1]["content"], image],
-                                                  request_options=req_opts)
-            else:
-                system = next((m["content"] for m in messages if m.get("role") == "system"), "")
-                transcript = "\n".join(
-                    f'{"Asistente" if m["role"]=="assistant" else "Usuario"}: {m["content"]}'
-                    for m in messages if m.get("role") != "system"
-                )
-                response = model.generate_content(f"{system}\n\n{transcript}",
-                                                  request_options=req_opts)
-            log.info("Gemini OK en %.2fs", time.time() - start)
-            return response.text
-        except Exception as e:
-            self._fallo("Gemini", e)
-            return None
+        for modelo in dict.fromkeys(
+            (Config.GEMINI_MODEL_HEAVY, "gemini-flash-latest", "gemini-flash-lite-latest")
+        ):
+            if _queda() < 1:
+                break
+            req = urllib.request.Request(
+                f"https://generativelanguage.googleapis.com/v1beta/models/{modelo}:generateContent",
+                datos,
+                {"Content-Type": "application/json", "x-goog-api-key": Config.GEMINI_API_KEY},
+            )
+            try:
+                with urllib.request.urlopen(req, timeout=min(_queda(), 25)) as resp:
+                    salida = json.loads(resp.read())
+                partes = salida["candidates"][0]["content"]["parts"]
+                texto = "".join(p.get("text", "") for p in partes if not p.get("thought"))
+                if texto.strip():
+                    log.info("Gemini (%s) OK en %.2fs", modelo, time.time() - start)
+                    return texto
+                self._fallo("Gemini", f"{modelo} no devolvió texto")
+            except urllib.error.HTTPError as e:
+                self._fallo("Gemini", f"HTTP {e.code} en {modelo}")
+                if e.code not in (404, 429, 500, 503, 504):
+                    break
+            except Exception as e:
+                self._fallo("Gemini", e)
+        return None
 
-    def _chat_openrouter(self, messages: list[dict], vision: Optional[str] = None) -> Optional[str]:
+    def _chat_openrouter(
+        self, messages: list[dict], vision: str | None = None
+    ) -> str | None:
         client = self.openrouter()
         if not client:
             return None
@@ -390,13 +447,18 @@ class ModelRouter:
             self._fallo("OpenRouter", e)
             return None
 
-    def _chat_ollama(self, messages: list[dict]) -> Optional[str]:
+    def _chat_ollama(self, messages: list[dict]) -> str | None:
         if not _probe_ollama():
             return None
         try:
-            payload = json.dumps({"model": Config.FALLBACK_MODEL, "messages": messages, "stream": False}).encode()
-            req = urllib.request.Request(f"{Config.OLLAMA_HOST}/api/chat", payload,
-                                         {"Content-Type": "application/json"})
+            payload = json.dumps(
+                {"model": Config.FALLBACK_MODEL, "messages": messages, "stream": False}
+            ).encode()
+            req = urllib.request.Request(
+                f"{Config.OLLAMA_HOST}/api/chat",
+                payload,
+                {"Content-Type": "application/json"},
+            )
             with urllib.request.urlopen(req, timeout=_queda()) as resp:
                 data = json.loads(resp.read())
             return data.get("message", {}).get("content")
@@ -405,9 +467,15 @@ class ModelRouter:
             return None
 
     # ---------- fachada pública ----------
-    def respond(self, messages: list[dict], heavy: bool = False, vision: Optional[str] = None,
-                light: bool = False, segundos: float = 0.0,
-                stream: bool = False) -> dict:
+    def respond(
+        self,
+        messages: list[dict],
+        heavy: bool = False,
+        vision: str | None = None,
+        light: bool = False,
+        segundos: float = 0.0,
+        stream: bool = False,
+    ) -> dict:
         """Punto de entrada de siempre: lo llama todo el cerebro.
 
         Ahora pasa por el AI Gateway, que es quien elige modelo, hace los
@@ -416,6 +484,7 @@ class ModelRouter:
         que lo llaman (conversacion, voz, Discord, proactive, tool loop) no se
         han tocado. Si el gateway no esta disponible, sigue el camino viejo.
         """
+        deadline = time.monotonic() + segundos if segundos > 0 else None
         try:
             from ai_gateway import gateway as _gateway
             from ai_gateway import registry as _registry
@@ -424,11 +493,21 @@ class ModelRouter:
             # puede esperar una vez, no arrastrarse de una petición a otra.
             self._groq_esperado = False
 
-            tarea = _registry.REASONING if heavy else (
-                _registry.FAST if (light and not vision) else _registry.GENERAL)
+            tarea = (
+                _registry.REASONING
+                if heavy
+                else (_registry.FAST if (light and not vision) else _registry.GENERAL)
+            )
             resultado = _gateway.instancia(self).chat(
-                messages, tarea, vision=vision, segundos=segundos,
-                stream=bool(stream) and Config.LLM_STREAM_ENABLED)
+                messages,
+                tarea,
+                vision=vision,
+                segundos=(
+                    max(0.001, deadline - time.monotonic())
+                    if deadline is not None else segundos
+                ),
+                stream=bool(stream) and Config.LLM_STREAM_ENABLED,
+            )
             if resultado.get("provider") != "opencode":
                 # Un resultado SIN texto no es una respuesta: es un fallo. Y un
                 # fallo del gateway no debe ser el final del camino, porque el
@@ -441,21 +520,33 @@ class ModelRouter:
                 # probaba nunca. Un fallo del gateway (streaming, registro,
                 # reloj) dejó a JARVIS sin poder hablar aunque el camino
                 # antiguo hubiera contestado.
-                if (resultado.get("ok") is False
-                        or not str(resultado.get("reply") or "").strip()):
-                    log.warning("el AI Gateway no devolvio texto (%s); "
-                                "se prueba el camino viejo.",
-                                resultado.get("provider"))
+                if (
+                    resultado.get("ok") is False
+                    or not str(resultado.get("reply") or "").strip()
+                ):
+                    log.warning("El AI Gateway no devolvió texto (%s).", resultado.get("provider"))
                 else:
                     return resultado
-        except Exception as exc:  # noqa: BLE001 - el gateway no puede romper la voz
-            log.warning("el AI Gateway no respondio (%s); se usa el camino viejo.",
-                        exc)
-        return self._respond_legacy(messages, heavy=heavy, vision=vision,
-                                    light=light, segundos=segundos)
+        except Exception as exc:
+            log.warning("El AI Gateway no respondió (%s).", type(exc).__name__)
+        if deadline is not None:
+            segundos = deadline - time.monotonic()
+            if segundos <= 0:
+                return {
+                    "reply": "", "provider": "timeout", "fallback": True, "agotado": True,
+                }
+        return self._respond_legacy(
+            messages, heavy=heavy, vision=vision, light=light, segundos=segundos
+        )
 
-    def _respond_legacy(self, messages: list[dict], heavy: bool = False, vision: Optional[str] = None,
-                        light: bool = False, segundos: float = 0.0) -> dict:
+    def _respond_legacy(
+        self,
+        messages: list[dict],
+        heavy: bool = False,
+        vision: str | None = None,
+        light: bool = False,
+        segundos: float = 0.0,
+    ) -> dict:
         """Devuelve {'reply': str, 'provider': str, 'fallback': bool}.
 
         light=True (mensajes cortos cotidianos) → Groq pequeño primero.
@@ -496,7 +587,10 @@ class ModelRouter:
             ]
         elif light and not vision:
             orden = [
-                ("groq-light", lambda: self._chat_groq(messages, vision, Config.GROQ_MODEL_LIGHT)),
+                (
+                    "groq-light",
+                    lambda: self._chat_groq(messages, vision, Config.GROQ_MODEL_LIGHT),
+                ),
                 ("groq", lambda: self._chat_groq(messages, vision)),
                 ("gemini", lambda: self._chat_gemini(messages, vision)),
                 ("openrouter", lambda: self._chat_openrouter(messages, vision)),
@@ -513,9 +607,13 @@ class ModelRouter:
 
         if not providers:
             log.error("No hay ninguna clave de modelo configurada.")
-            return {"reply": "Señor, no hay ninguna clave de modelo puesta. "
-                             "Metela en /setup y vuelvo a intentarlo.",
-                    "provider": "none", "fallback": True, "sin_claves": True}
+            return {
+                "reply": "Señor, no hay ninguna clave de modelo puesta. "
+                "Metela en /setup y vuelvo a intentarlo.",
+                "provider": "none",
+                "fallback": True,
+                "sin_claves": True,
+            }
 
         # El sondeo se sigue haciendo, pero ya NO decide nada: solo se deja
         # anotado en el log para saber si el fallo es de red o de las claves.
@@ -549,8 +647,12 @@ class ModelRouter:
             # Se acabó el reloj. No se prueba ni el modelo local: aquí es donde
             # se perdían los últimos segundos.
             log.info("Reloj agotado (%ss) sin respuesta de proveedor", limite)
-            return {"reply": "", "provider": "timeout", "fallback": True,
-                    "agotado": True}
+            return {
+                "reply": "",
+                "provider": "timeout",
+                "fallback": True,
+                "agotado": True,
+            }
 
         reply = self._chat_ollama(messages)
         if reply:
@@ -558,25 +660,36 @@ class ModelRouter:
             return {"reply": reply, "provider": "ollama", "fallback": True}
 
         if limite and time.time() - _t0 > limite:
-            return {"reply": "", "provider": "timeout", "fallback": True,
-                    "agotado": True}
+            return {
+                "reply": "",
+                "provider": "timeout",
+                "fallback": True,
+                "agotado": True,
+            }
         # El sondeo va aqui, y solo para el log: si dice que no hay red pero
         # los proveedores tenian clave, lo raro es la red; si los proveedores
         # fallaron con 401 o 429, lo raro son las claves. Sin esto el log
         # decía siempre lo mismo y no habia por donde tirar.
         red = _has_internet()
-        log.error("Todos los proveedores fallaron. Probados=%s red=%s",
-                  ", ".join(probados), "si" if red else "no")
+        log.error(
+            "Todos los proveedores fallaron. Probados=%s red=%s",
+            ", ".join(probados),
+            "si" if red else "no",
+        )
         for f in fallos:
             log.error("   %s", f)
 
         # El mensaje dice que FALLO, no que no hay modelos. Antes decia "sin
         # modelos disponibles" tambien cuando las claves estaban bien y lo
         # que faltaba era un host que no contestaba, que es lo que confundia.
-        return {"reply": _mensaje_sin_modelos(probados, self._errores, red),
-                "provider": "none", "fallback": True,
-                "fallos": fallos, "red": red,
-                "errores": dict(self._errores)}
+        return {
+            "reply": _mensaje_sin_modelos(probados, self._errores, red),
+            "provider": "none",
+            "fallback": True,
+            "fallos": fallos,
+            "red": red,
+            "errores": dict(self._errores),
+        }
 
 
 _internet_cache = {"t": 0.0, "v": False}
@@ -588,8 +701,11 @@ _INTERNET_TTL = 10.0
 # mensaje decía "los tres han fallado" con la palabra "tres" escrita a mano:
 # con una sola clave puesta la frase era falsa de arriba abajo.
 _PROVEEDOR_DE = {
-    "groq-light": "Groq", "groq": "Groq",
-    "gemini": "Gemini", "openrouter": "OpenRouter", "ollama": "Ollama",
+    "groq-light": "Groq",
+    "groq": "Groq",
+    "gemini": "Gemini",
+    "openrouter": "OpenRouter",
+    "ollama": "Ollama",
 }
 
 
@@ -609,8 +725,10 @@ def _mensaje_sin_modelos(probados: list, errores: dict, hay_red: bool) -> str:
             nombres.append(nombre)
 
     if not nombres:
-        return ("No he podido hablar con ningún modelo, señor. "
-                "El detalle está en el registro del servidor.")
+        return (
+            "No he podido hablar con ningún modelo, señor. "
+            "El detalle está en el registro del servidor."
+        )
 
     # Un motivo por servicio: si se probaron dos modelos del mismo, vale el
     # último que falló.
@@ -629,9 +747,11 @@ def _mensaje_sin_modelos(probados: list, errores: dict, hay_red: bool) -> str:
             return items[0]
         return ", ".join(items[:-1]) + " y " + items[-1]
 
-    cabeza = (f"Mis disculpas, señor. {_lista(nombres)} "
-              f"{'falló' if len(nombres) == 1 else 'fallaron'} "
-              f"y no he podido obtener respuesta.")
+    cabeza = (
+        f"Mis disculpas, señor. {_lista(nombres)} "
+        f"{'falló' if len(nombres) == 1 else 'fallaron'} "
+        f"y no he podido obtener respuesta."
+    )
 
     if detalles:
         cuerpo = cabeza + " " + "; ".join(detalles) + "."
@@ -649,6 +769,7 @@ def _mensaje_sin_modelos(probados: list, errores: dict, hay_red: bool) -> str:
     elif any("alcanzar" in d for d in detalles):
         cuerpo += " Compruebe la conexión del servidor."
     return cuerpo
+
 
 # Cualquier respuesta HTTP vale como "hay internet", included el error. Lo que
 # dice que no hay red es que no se pueda ni resolver el nombre ni conectar.
@@ -675,7 +796,7 @@ def _has_internet() -> bool:
     ok = False
     try:
         req = urllib.request.Request(_SONDA_INTERNET, method="HEAD")
-        with urllib.request.urlopen(req, timeout=2) as resp:
+        with urllib.request.urlopen(req, timeout=2) as _resp:
             ok = True
     except urllib.error.HTTPError:
         # Un 403 o un 404 tambien es respuesta: hay internet.
@@ -691,6 +812,7 @@ def _has_internet() -> bool:
 def _probe_ollama(timeout: float = 1.5) -> bool:
     try:
         import urllib.parse
+
         u = urllib.parse.urlsplit(Config.OLLAMA_HOST)
         port = u.port or 11434
         # Fuerza 127.0.0.1 (IPv4) para no sufrir el tiempo de espera por ::1
@@ -698,7 +820,10 @@ def _probe_ollama(timeout: float = 1.5) -> bool:
         with urllib.request.urlopen(probe_url, timeout=timeout) as resp:
             if resp.status == 200:
                 data = json.loads(resp.read())
-                return any(Config.FALLBACK_MODEL in (m.get("name") or "") for m in data.get("models", []))
+                return any(
+                    Config.FALLBACK_MODEL in (m.get("name") or "")
+                    for m in data.get("models", [])
+                )
         return False
     except Exception:
         return False
@@ -708,18 +833,22 @@ def _attach_vision(messages: list[dict], image_b64: str) -> list[dict]:
     user_msgs = [m for m in messages if m.get("role") != "system"]
     last = user_msgs[-1] if user_msgs else messages[-1]
     rest = user_msgs[:-1]
-    content = [{"type": "text", "text": last["content"]},
-               {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{image_b64}"}}]
+    content = [
+        {"type": "text", "text": last["content"]},
+        {
+            "type": "image_url",
+            "image_url": {"url": f"data:image/png;base64,{image_b64}"},
+        },
+    ]
     return rest + [{"role": last["role"], "content": content}]
 
 
 def _vision_payload_openrouter(messages: list[dict], vision: str) -> dict:
     system_msgs = [m for m in messages if m.get("role") == "system"]
-    new_messages = _attach_vision([m for m in messages if m.get("role") != "system"], vision)
-    return {"model": Config.OPENROUTER_VISION_MODEL, "messages": system_msgs + new_messages}
-
-
-def _load_image_for_gemini(b64: str):
-    from PIL import Image
-    img = Image.open(io.BytesIO(base64.b64decode(b64))).convert("RGB")
-    return img
+    new_messages = _attach_vision(
+        [m for m in messages if m.get("role") != "system"], vision
+    )
+    return {
+        "model": Config.OPENROUTER_VISION_MODEL,
+        "messages": system_msgs + new_messages,
+    }

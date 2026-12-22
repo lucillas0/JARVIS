@@ -16,12 +16,15 @@ sin tocar el código:
 Además guarda lo que le han pedido, para poder comprobar en las pruebas que el
 contexto, las herramientas y la clave viajan como deben.
 """
+
 from __future__ import annotations
 
 import json
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+# Para registrar los fallos que se tragan a proposito.
 
 CLAVE_QUE_SI_FUNcionA = "gsk_clave_de_prueba_no_valida"
 
@@ -37,8 +40,12 @@ class Estado:
     def anota(self, cuerpo: dict, cabeceras: dict) -> None:
         with self.lock:
             self.veces += 1
-            self.peticiones.append({"cuerpo": cuerpo,
-                                    "cabeceras": {k.lower(): v for k, v in cabeceras.items()}})
+            self.peticiones.append(
+                {
+                    "cuerpo": cuerpo,
+                    "cabeceras": {k.lower(): v for k, v in cabeceras.items()},
+                }
+            )
 
     def ultima(self) -> dict:
         with self.lock:
@@ -59,21 +66,52 @@ class Manejador(BaseHTTPRequestHandler):
     def log_message(self, *_a):
         pass
 
+    def _ruta(self) -> str:
+        """La ruta sin el prefijo de la API real (`/openai/v1`).
+
+        El doble se anuncia como `.../openai/v1` (igual que Groq de verdad)
+        y el proveedor llama a `{base}/models` y `{base}/chat/completions`.
+        Sin quitar el prefijo, `GET /openai/v1/models` no empezaba por
+        `/models` y el descubrimiento devolvia 404 siempre: el gateway
+        marcaba a Groq como caido y TODA la bateria del gateway fallaba.
+        """
+        p = self.path or "/"
+        if p.startswith("/openai/v1"):
+            p = p[len("/openai/v1") :] or "/"
+        return p
+
     # ------------------------------------------------------------------ #
     def do_GET(self):
-        if not self.path.startswith("/models"):
+        if not self._ruta().startswith("/models"):
             self._json(404, {"error": {"message": "ruta desconocida"}})
             return
         if self._clave() != CLAVE_QUE_SI_FUNcionA:
             self._json(401, _error("invalid_api_key", "Invalid API Key"))
             return
-        self._json(200, {"object": "list", "data": [
-            {"id": "openai/gpt-oss-120b", "context_window": 131072, "owned_by": "openai"},
-            {"id": "llama-3.3-70b-versatile", "context_window": 128000, "owned_by": "meta"},
-        ]})
+        self._json(
+            200,
+            {
+                "object": "list",
+                "data": [
+                    {
+                        "id": "openai/gpt-oss-120b",
+                        "context_window": 131072,
+                        "owned_by": "openai",
+                    },
+                    {
+                        "id": "llama-3.3-70b-versatile",
+                        "context_window": 128000,
+                        "owned_by": "meta",
+                    },
+                ],
+            },
+        )
 
     # ------------------------------------------------------------------ #
     def do_POST(self):
+        if not self._ruta().startswith("/chat/completions"):
+            self._json(404, {"error": {"message": "ruta desconocida"}})
+            return
         largo = int(self.headers.get("Content-Length") or 0)
         crudo = self.rfile.read(largo)
         try:
@@ -85,8 +123,9 @@ class Manejador(BaseHTTPRequestHandler):
         modelo = str(cuerpo.get("model") or "")
 
         if self._clave() != CLAVE_QUE_SI_FUNcionA:
-            self._json(401, _error("invalid_api_key",
-                                   "Invalid API Key: gsk_*** no es valida"))
+            self._json(
+                401, _error("invalid_api_key", "Invalid API Key: gsk_*** no es valida")
+            )
             return
         if modelo.startswith("error-401"):
             self._json(401, _error("invalid_api_key", "Invalid API Key"))
@@ -116,10 +155,19 @@ class Manejador(BaseHTTPRequestHandler):
     def _respuesta(self, cuerpo: dict, modelo: str) -> dict:
         uso = {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18}
         texto = "Buenos días, señor. Todo en marcha."
-        respuesta = {"id": "chatcmpr-doble", "object": "chat.completion",
-                     "created": int(time.time()), "model": modelo,
-                     "choices": [{"index": 0, "finish_reason": "stop",
-                                  "message": {"role": "assistant", "content": texto}}]}
+        respuesta = {
+            "id": "chatcmpr-doble",
+            "object": "chat.completion",
+            "created": int(time.time()),
+            "model": modelo,
+            "choices": [
+                {
+                    "index": 0,
+                    "finish_reason": "stop",
+                    "message": {"role": "assistant", "content": texto},
+                }
+            ],
+        }
         if not str(modelo).startswith("sin-usage"):
             respuesta["usage"] = uso
         return respuesta
@@ -131,18 +179,24 @@ class Manejador(BaseHTTPRequestHandler):
         self.end_headers()
         partes = ["Buenos ", "días, ", "señor. ", "Todo en marcha."]
         for trozo in partes:
-            evento = {"id": "chatcmpr-doble", "object": "chat.completion.chunk",
-                      "model": modelo,
-                      "choices": [{"index": 0, "delta": {"content": trozo},
-                                   "finish_reason": None}]}
+            evento = {
+                "id": "chatcmpr-doble",
+                "object": "chat.completion.chunk",
+                "model": modelo,
+                "choices": [
+                    {"index": 0, "delta": {"content": trozo}, "finish_reason": None}
+                ],
+            }
             self.wfile.write(f"data: {json.dumps(evento)}\n\n".encode())
             self.wfile.flush()
             time.sleep(0.01)
-        fin = {"id": "chatcmpr-doble", "object": "chat.completion.chunk",
-               "model": modelo, "choices": [{"index": 0, "delta": {},
-                                             "finish_reason": "stop"}],
-               "usage": {"prompt_tokens": 11, "completion_tokens": 7,
-                         "total_tokens": 18}}
+        fin = {
+            "id": "chatcmpr-doble",
+            "object": "chat.completion.chunk",
+            "model": modelo,
+            "choices": [{"index": 0, "delta": {}, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
+        }
         self.wfile.write(f"data: {json.dumps(fin)}\n\n".encode())
         self.wfile.write(b"data: [DONE]\n\n")
         self.wfile.flush()
@@ -162,7 +216,6 @@ class Manejador(BaseHTTPRequestHandler):
 
 def arrancar(puerto: int = 0):
     """Levanta el doble y devuelve (servidor, hilo, estado)."""
-    global Manejador
     Manejador.estado = Estado()
     servidor = ThreadingHTTPServer(("127.0.0.1", puerto), Manejador)
     hilo = threading.Thread(target=servidor.serve_forever, daemon=True)
@@ -178,5 +231,7 @@ def parar(servidor) -> None:
     try:
         servidor.shutdown()
         servidor.server_close()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "ai_gateway/doble_groq.py.modulo")

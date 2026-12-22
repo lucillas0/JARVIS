@@ -13,7 +13,7 @@ function taskFor(def, colors, name = def.name) {
 export const DEFAULT_SETTINGS = {
     soundEnabled: true,
     soundVolume: 0.12,
-    autoCloseInterval: 15,
+    autoCloseInterval: 5,
     openOnHover: false,
     absenceInterval: 180,
     activeIntegrations: [

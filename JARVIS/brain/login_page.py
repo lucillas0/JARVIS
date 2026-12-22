@@ -1,27 +1,23 @@
-"""La puerta de entrada: una pagina para entrar con el token.
+"""La puerta de entrada: una pagina para entrar con la contraseña de acceso.
 
 Antes, las paginas que hacen falta para usar JARVIS (`/config`, `/setup`,
-`/live`, `/board`) se servian a cualquiera que llegara al puerto, yupuertas
-en su HTML el token de sesion. Con el puerto publicado en la LAN eso era
-suficiente para que cualquier equipo de la red se llevara TODAS las claves de
-API en claro (`POST /api/config/exportar-claves`).
+`/live`, `/board`) se servian a cualquiera que llegara al puerto, y se
+publicaba el token de sesion en su HTML. Con el puerto publicado en la LAN
+eso era suficiente para que cualquier equipo de la red se llevara TODAS las
+claves de API en claro (`POST /api/config/exportar-claves`).
 
-Ahora hay una puerta: se pide el token una vez, se guarda en una cookie
-`HttpOnly`, y a partir de ahi las paginas ya no llevan el token dentro: lo
-lleva la cookie, que el JavaScript no puede leer.
+Ahora hay una puerta: se pide la contraseña de acceso una vez, se guarda en
+una cookie `HttpOnly`, y a partir de ahi las paginas ya no la llevan dentro:
+la lleva la cookie, que el JavaScript no puede leer.
 
-El token se le muestra al usuario en la consola al arrancar el servidor, que
-es donde lo puede ver sin que ningun sitio web lo publique.
+La primera vez que se arranca JARVIS no hay contraseña, asi que se pide al
+usuario que la cree. A partir de entonces esa contraseña es la clave de
+acceso al centro de mando.
 """
+
 from __future__ import annotations
 
-PAGINA = """<!DOCTYPE html>
-<html lang="es">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1">
-<title>JARVIS · entrar</title>
-<style>
+_CSS = """
   :root{color-scheme:dark}
   *{box-sizing:border-box}
   body{margin:0;min-height:100vh;display:grid;place-items:center;
@@ -44,50 +40,97 @@ PAGINA = """<!DOCTYPE html>
   .nota b{color:#cbd5e1}
   .error{margin:12px 0 0;color:#f87171;font-size:13px;min-height:1em}
   code{font-family:ui-monospace,Menlo,Consolas,monospace;color:#cbd5e1}
-</style>
+"""
+
+
+def pagina_entrar(primera_vez: bool = False) -> str:
+    """HTML de la puerta de acceso.
+
+    * primera_vez=True: el usuario debe CREAR su contraseña de acceso.
+    * primera_vez=False: el usuario debe INGRESAR su contraseña de acceso.
+    """
+    if primera_vez:
+        titulo = "Crea tu contraseña de acceso"
+        sub = "Es la primera vez que inicias JARVIS. Define la contraseña con la que entrarás al centro de mando."
+        label = "Nueva contraseña"
+        placeholder = "Mínimo 10 caracteres"
+        boton = "Crear contraseña"
+        campo_name = "password"
+        _accion_js = "crear"
+        # Sin este codigo, quien llegue primero al puerto fijaria la clave.
+        # Es el token de sesion: lo tiene quien puede leer jarvis.token.
+        extra = (
+            '<label for="tk">Código de instalación</label>'
+            '<input id="tk" name="token" type="password" spellcheck="false" '
+            'autocapitalize="off" placeholder="Token de jarvis.token" required>'
+        )
+        nota = (
+            "Esta contraseña queda guardada en este equipo y será tu clave de acceso "
+            "desde ahora. No la compartas. Si la olvidas, tendrás que restablecerla "
+            "desde el servidor."
+        )
+    else:
+        titulo = "JARVIS"
+        sub = "Entra con tu contraseña para usar el centro de mando."
+        label = "Contraseña de acceso"
+        placeholder = "Escribe tu contraseña"
+        boton = "Entrar"
+        campo_name = "password"
+        _accion_js = "entrar"
+        extra = ""
+        nota = (
+            "Si no recuerdas la contraseña, tendrás que restablecerla desde el servidor. "
+            "Es la clave de tu asistente: <b>no la compartas</b>."
+        )
+
+    html = f"""<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JARVIS · {titulo}</title>
+<style>{_CSS}</style>
 </head>
 <body>
   <main class="caja">
     <h1>JARVIS</h1>
-    <p class="sub">Entra con el token de sesión para usar el centro de mando.</p>
+    <p class="sub">{sub}</p>
     <form id="f" autocomplete="off">
-      <label for="t">Token de sesión</label>
-      <input id="t" name="token" type="password" spellcheck="false"
-             autocapitalize="off" required>
-      <button type="submit" id="b">Entrar</button>
+      <label for="t">{label}</label>
+      <input id="t" name="{campo_name}" type="password" spellcheck="false"
+             autocapitalize="off" placeholder="{placeholder}" required>
+      {extra}
+      <button type="submit" id="b">{boton}</button>
     </form>
     <p class="error" id="e" role="alert"></p>
-    <p class="nota">
-      El token está en <code>jarvis.token</code>, dentro de la carpeta de datos
-      de JARVIS, y se muestra en la consola al arrancar el servidor.
-      Si no lo tienes, búscalo ahí: <b>es la contraseña de tu asistente</b>.
-    </p>
+    <p class="nota">{nota}</p>
   </main>
 <script>
   const f = document.getElementById('f');
   const e = document.getElementById('e');
   const b = document.getElementById('b');
-  f.addEventListener('submit', async (ev) => {
+  f.addEventListener('submit', async (ev) => {{
     ev.preventDefault();
     e.textContent = '';
     b.disabled = true;
     b.textContent = 'Comprobando…';
-    try {
-      const r = await fetch('/entrar', {
+    try {{
+      const r = await fetch('/entrar', {{
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token: document.getElementById('t').value })
-      });
+        headers: {{ 'Content-Type': 'application/json' }},
+        body: JSON.stringify(Object.fromEntries(new FormData(f)))
+      }});
       const d = await r.json();
-      if (!r.ok || !d.ok) throw new Error(d.error || 'Token incorrecto.');
+      if (!r.ok || !d.ok) throw new Error(d.error || 'Error.');
       location.href = d.destino || '/live';
-    } catch (err) {
+    }} catch (err) {{
       e.textContent = err.message;
       b.disabled = false;
-      b.textContent = 'Entrar';
-    }
-  });
+      b.textContent = '{boton}';
+    }}
+  }});
 </script>
 </body>
 </html>
 """
+    return html

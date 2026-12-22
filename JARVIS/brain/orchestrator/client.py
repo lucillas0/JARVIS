@@ -21,6 +21,7 @@ Contrato usado (OpenCode V2, /openapi.json):
   GET    /api/event                                    flujo SSE de eventos
   GET    /api/info                                     salud del servidor
 """
+
 from __future__ import annotations
 
 import base64
@@ -29,7 +30,7 @@ import logging
 import urllib.error
 import urllib.parse
 import urllib.request
-from typing import Iterator, Optional
+from collections.abc import Iterator
 
 log = logging.getLogger("brain.opencode.client")
 
@@ -79,8 +80,13 @@ class OpenCodeClient:
     `opencode` y la contraseña que genera él en su fichero de registro).
     """
 
-    def __init__(self, base_url: str, username: str = "", password: str = "",
-                 timeout: float = 30.0):
+    def __init__(
+        self,
+        base_url: str,
+        username: str = "",
+        password: str = "",
+        timeout: float = 30.0,
+    ):
         self.base_url = str(base_url or "").rstrip("/")
         self.username = username or ""
         self.password = password or ""
@@ -91,12 +97,17 @@ class OpenCodeClient:
         if not self.password:
             return {}
         token = base64.b64encode(
-            f"{self.username or 'opencode'}:{self.password}".encode("utf-8")
+            f"{self.username or 'opencode'}:{self.password}".encode()
         ).decode("ascii")
         return {"Authorization": f"Basic {token}"}
 
-    def _request(self, method: str, path: str, body: object = None,
-                 timeout: Optional[float] = None) -> object:
+    def _request(
+        self,
+        method: str,
+        path: str,
+        body: object = None,
+        timeout: float | None = None,
+    ) -> object:
         url = f"{self.base_url}{path}"
         data = None
         headers = {"Accept": "application/json", **self._auth_header()}
@@ -105,20 +116,29 @@ class OpenCodeClient:
             headers["Content-Type"] = "application/json"
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
         try:
-            with urllib.request.urlopen(request, timeout=timeout or self.timeout) as resp:
+            with urllib.request.urlopen(
+                request, timeout=timeout or self.timeout
+            ) as resp:
                 crudo = resp.read()
         except urllib.error.HTTPError as exc:  # 4xx/5xx con cuerpo JSON
             detalle = ""
             try:
                 cuerpo = json.loads(exc.read().decode("utf-8", "replace") or "{}")
                 if isinstance(cuerpo, dict):
-                    detalle = str(cuerpo.get("message") or cuerpo.get("error") or cuerpo)
-            except Exception:  # noqa: BLE001 - el cuerpo puede no ser JSON
+                    detalle = str(
+                        cuerpo.get("message") or cuerpo.get("error") or cuerpo
+                    )
+            except Exception:
                 detalle = ""
-            raise OpenCodeError(detalle or f"OpenCode respondió HTTP {exc.code}",
-                                status=exc.code, payload=detalle) from exc
+            raise OpenCodeError(
+                detalle or f"OpenCode respondió HTTP {exc.code}",
+                status=exc.code,
+                payload=detalle,
+            ) from exc
         except urllib.error.URLError as exc:
-            raise OpenCodeError(f"No hay conexión con el servidor de OpenCode: {exc.reason}") from exc
+            raise OpenCodeError(
+                f"No hay conexión con el servidor de OpenCode: {exc.reason}"
+            ) from exc
         except OSError as exc:
             raise OpenCodeError(f"No se pudo hablar con OpenCode: {exc}") from exc
         if not crudo:
@@ -126,26 +146,28 @@ class OpenCodeClient:
         try:
             datos = json.loads(crudo.decode("utf-8", "replace"))
         except ValueError as exc:
-            raise OpenCodeError("OpenCode devolvió una respuesta que no es JSON") from exc
+            raise OpenCodeError(
+                "OpenCode devolvió una respuesta que no es JSON"
+            ) from exc
         return _desenvolver(datos)
 
-
-    def get(self, path: str, params: dict | None = None, timeout: Optional[float] = None):
+    def get(self, path: str, params: dict | None = None, timeout: float | None = None):
         if params:
             limpio = {k: v for k, v in params.items() if v not in (None, "")}
             if limpio:
                 path = f"{path}?{urllib.parse.urlencode(limpio)}"
         return self._request("GET", path, timeout=timeout)
 
-    def post(self, path: str, body: object = None, timeout: Optional[float] = None):
-        return self._request("POST", path, body if body is not None else {},
-                             timeout=timeout)
+    def post(self, path: str, body: object = None, timeout: float | None = None):
+        return self._request(
+            "POST", path, body if body is not None else {}, timeout=timeout
+        )
 
-    def delete(self, path: str, timeout: Optional[float] = None):
+    def delete(self, path: str, timeout: float | None = None):
         return self._request("DELETE", path, timeout=timeout)
 
     # ------------------------------------------------------------------ #
-    def stream_events(self, stop=None, timeout: Optional[float] = None) -> Iterator[dict]:
+    def stream_events(self, stop=None, timeout: float | None = None) -> Iterator[dict]:
         """Lee /api/event (SSE) y entrega cada evento JSON que venga.
 
         No se ata a la forma exacta de cada evento: se entrega tal cual y quien
@@ -156,7 +178,9 @@ class OpenCodeClient:
         headers = {"Accept": "text/event-stream", **self._auth_header()}
         request = urllib.request.Request(url, headers=headers, method="GET")
         try:
-            with urllib.request.urlopen(request, timeout=timeout or self.timeout) as resp:
+            with urllib.request.urlopen(
+                request, timeout=timeout or self.timeout
+            ) as resp:
                 for linea in resp:
                     if stop is not None and stop.is_set():
                         return
@@ -177,7 +201,7 @@ class OpenCodeClient:
                     yield evento if isinstance(evento, dict) else {"data": evento}
         except (urllib.error.URLError, OSError) as exc:
             log.debug("flujo de eventos de OpenCode cerrado: %s", exc)
-        except Exception as exc:  # noqa: BLE001 - el stream nunca debe tumbar al llamador
+        except Exception as exc:
             log.debug("flujo de eventos de OpenCode: %s", exc)
 
     # ------------------------------------------------------------------ #

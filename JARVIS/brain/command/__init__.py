@@ -12,6 +12,6 @@ Regla de este paquete: si una acción no tiene un backend real detrás, no se
 ofrece. La matriz de control lo declara y la interfaz lo respeta.
 """
 
-from . import activity, briefing, centers, notify, runner, services, store  # noqa: F401
+from . import activity, briefing, centers, notify, runner, services, store
 
 __all__ = ["activity", "briefing", "centers", "notify", "runner", "services", "store"]

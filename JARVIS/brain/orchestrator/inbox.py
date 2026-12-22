@@ -9,17 +9,17 @@ si no está claro, devuelve None y el mensaje sigue su camino normal hacia el
 modelo. Para eso están los dos botones de §42: la decisión la toma una
 persona, no el código.
 """
+
 from __future__ import annotations
 
 import logging
 import re
-from typing import Optional
 
 log = logging.getLogger("brain.opencode.inbox")
 
 _manager = None
-_lock_numero = re.compile(r"^\s*(\d{1,2})\s*[.)-]?\s*", re.I)
-_letra = re.compile(r"^\s*([a-zA-Z])\s*[).:-]\s+", re.I)
+_lock_numero = re.compile(r"^\s*(\d{1,2})\s*[.)-]?\s*", re.IGNORECASE)
+_letra = re.compile(r"^\s*([a-zA-Z])\s*[).:-]\s+", re.IGNORECASE)
 
 
 def set_manager(manager) -> None:
@@ -34,8 +34,38 @@ def manager():
 # --------------------------------------------------------------------------- #
 # Aviso al propietario (Discord)
 # --------------------------------------------------------------------------- #
+def _aviso_ntfy(texto: str) -> bool:
+    """Push al móvil por ntfy.sh. Sin cuentas: tema propio o jarvis-<owner>."""
+    try:
+        import urllib.request
+
+        from config import Config
+
+        topic = (getattr(Config, "NTIFY_TOPIC", "") or "").strip()
+        if not topic:
+            owner = (getattr(Config, "DISCORD_OWNER_ID", "") or "").strip()
+            if not owner:
+                return False
+            topic = f"jarvis-{owner}"
+        req = urllib.request.Request(
+            "https://ntfy.sh/" + topic,
+            data=texto[:1500].encode("utf-8"),
+            headers={"Title": "JARVIS", "Priority": "default", "Tags": "robot"},
+        )
+        with urllib.request.urlopen(req, timeout=15) as r:
+            return r.status == 200
+    except Exception as exc:
+        log.debug("no se pudo avisar por ntfy: %s", exc)
+        return False
+
+
 def notificar(texto: str) -> bool:
-    """DM privado al propietario. Si no hay Discord, no pasa nada."""
+    """Al propietario: Discord si está, si no ntfy al móvil.
+
+    Antes solo intentaba Discord y, sin puente, no pasaba nada: la pregunta
+    o el fin de tarea se quedaban esperando a que el señor abriera el panel.
+    Ahora cae a ntfy.sh (sin cuentas, tema propio) para que le llegue igual.
+    """
     texto = (texto or "").strip()
     if not texto:
         return False
@@ -43,51 +73,64 @@ def notificar(texto: str) -> bool:
         from main import brain  # import local: el puente no obliga a cargar el cerebro
 
         bridge = getattr(brain, "discord", None)
-        if bridge is None or not hasattr(bridge, "dm_owner") or not hasattr(bridge, "_loop"):
-            return False
+        if (
+            bridge is None
+            or not hasattr(bridge, "dm_owner")
+            or not hasattr(bridge, "_loop")
+        ):
+            return _aviso_ntfy(texto)
         import asyncio
 
         loop = bridge._loop()
         if loop is None or not loop.is_running():
-            return False
+            return _aviso_ntfy(texto)
         future = asyncio.run_coroutine_threadsafe(bridge.dm_owner(texto[:1800]), loop)
         future.add_done_callback(
-            lambda f: log.debug("aviso de OpenCode por Discord: %s",
-                                "enviado" if f.exception() is None else "no disponible"))
+            lambda f: log.debug(
+                "aviso de OpenCode por Discord: %s",
+                "enviado" if f.exception() is None else "no disponible",
+            )
+        )
         return True
-    except Exception as exc:  # noqa: BLE001 - un aviso fallido no rompe nada
+    except Exception as exc:
         log.debug("no se pudo avisar por Discord: %s", exc)
         return False
 
 
 def mensaje_pregunta(tarea: dict, pregunta: dict, pendientes: int = 1) -> str:
-    texto = (f"🤖 JARVIS necesita tu respuesta\n"
-             f"Tarea: {(tarea.get('idea') or '')[:120]}\n"
-             f"Sesión de OpenCode: {tarea.get('opencode_session_id', '')}\n\n"
-             f"Pregunta de OpenCode:\n{(pregunta.get('question') or '')[:400]}\n")
+    texto = (
+        f"🤖 JARVIS necesita tu respuesta\n"
+        f"Tarea: {(tarea.get('idea') or '')[:120]}\n"
+        f"Sesión de OpenCode: {tarea.get('opencode_session_id', '')}\n\n"
+        f"Pregunta de OpenCode:\n{(pregunta.get('question') or '')[:400]}\n"
+    )
     for i, opcion in enumerate(pregunta.get("options") or [], start=1):
         numero = f"{i}️⃣" if i < 10 else f"{i}."
         texto += f"{numero} {opcion.get('label')}\n"
     if pregunta.get("allow_custom") or not pregunta.get("options"):
         texto += "\nOtra respuesta: escribe «responde: tu texto».\n"
-    texto += (f"\nPendientes: {pendientes}. "
-              f"Responde aquí o en JARVIS Live (/live).\n"
-              f"Referencia: {pregunta.get('id', '')}")
+    texto += (
+        f"\nPendientes: {pendientes}. "
+        f"Responde aquí o en JARVIS Live (/live).\n"
+        f"Referencia: {pregunta.get('id', '')}"
+    )
     return texto
 
 
 def mensaje_permiso(tarea: dict, permiso: dict, pendientes: int = 1) -> str:
-    return (f"🔐 JARVIS · AUTORIZACIÓN REQUERIDA\n"
-            f"Tarea: {(tarea.get('idea') or '')[:120]}\n"
-            f"Sesión de OpenCode: {tarea.get('opencode_session_id', '')}\n\n"
-            f"OpenCode quiere: {permiso.get('action')}\n"
-            f"Detalle: {(permiso.get('detail') or '')[:300]}\n\n"
-            f"Responde «una vez», «siempre» o «denegar».\n"
-            f"Pendientes: {pendientes}. También puedes decidirlo en JARVIS Live (/live).\n"
-            # Los tres identificadores: sin ellos no se puede comprobar que la
-            # respuesta sea de esta petición y no de una antigua.
-            f"Misión: {tarea.get('id', '')}\n"
-            f"Referencia: {permiso.get('id', '')}")
+    return (
+        f"🔐 JARVIS · AUTORIZACIÓN REQUERIDA\n"
+        f"Tarea: {(tarea.get('idea') or '')[:120]}\n"
+        f"Sesión de OpenCode: {tarea.get('opencode_session_id', '')}\n\n"
+        f"OpenCode quiere: {permiso.get('action')}\n"
+        f"Detalle: {(permiso.get('detail') or '')[:300]}\n\n"
+        f"Responde «una vez», «siempre» o «denegar».\n"
+        f"Pendientes: {pendientes}. También puedes decidirlo en JARVIS Live (/live).\n"
+        # Los tres identificadores: sin ellos no se puede comprobar que la
+        # respuesta sea de esta petición y no de una antigua.
+        f"Misión: {tarea.get('id', '')}\n"
+        f"Referencia: {permiso.get('id', '')}"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -110,12 +153,12 @@ def _coincide(texto: str, pregunta: dict) -> tuple[bool, object]:
     minuscula = limpio.casefold()
     for prefijo in _PREFIJOS:
         if minuscula.startswith(prefijo):
-            resto = limpio[len(prefijo):].strip()
+            resto = limpio[len(prefijo) :].strip()
             if resto:
                 return True, resto[:400]
             return False, None
     m = _letra.match(limpio)
-    if m and limpio[m.end():]:
+    if m and limpio[m.end() :]:
         indice = ord(m.group(1).lower()) - ord("a")
         opciones = pregunta.get("options") or []
         if 0 <= indice < len(opciones):
@@ -133,18 +176,25 @@ def _coincide(texto: str, pregunta: dict) -> tuple[bool, object]:
             return True, opciones[indice]["value"]
     etiqueta = limpio.casefold()
     for opcion in pregunta.get("options") or []:
-        if etiqueta == str(opcion.get("label", "")).casefold() or \
-           etiqueta == str(opcion.get("value", "")).casefold():
+        if (
+            etiqueta == str(opcion.get("label", "")).casefold()
+            or etiqueta == str(opcion.get("value", "")).casefold()
+        ):
             return True, opcion["value"]
     return False, None
 
 
-_SI = re.compile(r"^\s*(s[ií]|si|claro|adelante|vale|ok|permit[ei]do|once|una vez)\s*\.?\s*$", re.I)
-_NO = re.compile(r"^\s*(no|nunca|denegar|deniega|rechaz[ao]|stop|parar)\s*\.?\s*$", re.I)
-_SIEMPRE = re.compile(r"^\s*(siempre|always|para siempre)\s*\.?\s*$", re.I)
+_SI = re.compile(
+    r"^\s*(s[ií]|si|claro|adelante|vale|ok|permit[ei]do|once|una vez)\s*\.?\s*$",
+    re.IGNORECASE,
+)
+_NO = re.compile(
+    r"^\s*(no|nunca|denegar|deniega|rechaz[ao]|stop|parar)\s*\.?\s*$", re.IGNORECASE
+)
+_SIEMPRE = re.compile(r"^\s*(siempre|always|para siempre)\s*\.?\s*$", re.IGNORECASE)
 
 
-def responder_desde_chat(texto: str) -> Optional[str]:
+def responder_desde_chat(texto: str) -> str | None:
     """Si el mensaje contesta a algo pendiente de OpenCode, lo entrega.
 
     Devuelve el texto de confirmación para el usuario, o None si el mensaje
@@ -162,19 +212,25 @@ def responder_desde_chat(texto: str) -> Optional[str]:
             ok, valor = _coincide(limpio, pregunta)
             if ok:
                 res = _manager.responder(
-                    pregunta["task_id"], pregunta["id"],
-                    {pregunta.get("key") or "respuesta": valor})
+                    pregunta["task_id"],
+                    pregunta["id"],
+                    {pregunta.get("key") or "respuesta": valor},
+                )
                 if res.get("ok"):
-                    return (f"✅ Enviado a OpenCode: {pregunta.get('question', '')[:120]}"
-                            f"\nRespuesta: {valor}")
+                    return (
+                        f"✅ Enviado a OpenCode: {pregunta.get('question', '')[:120]}"
+                        f"\nRespuesta: {valor}"
+                    )
                 return f"⚠️ {res.get('error', 'No se pudo enviar la respuesta.')}"
         elif len(pendientes_preguntas) > 1:
             for pregunta in pendientes_preguntas:
                 ok, valor = _coincide(limpio, pregunta)
                 if ok:
                     res = _manager.responder(
-                        pregunta["task_id"], pregunta["id"],
-                        {pregunta.get("key") or "respuesta": valor})
+                        pregunta["task_id"],
+                        pregunta["id"],
+                        {pregunta.get("key") or "respuesta": valor},
+                    )
                     if res.get("ok"):
                         return f"✅ Enviado a OpenCode: {valor}"
                     return f"⚠️ {res.get('error', 'No se pudo enviar la respuesta.')}"
@@ -190,10 +246,12 @@ def responder_desde_chat(texto: str) -> Optional[str]:
             elif _SI.match(limpio):
                 decision = "once"
             if decision:
-                res = _manager.decidir_permiso(permiso["task_id"], permiso["id"], decision)
+                res = _manager.decidir_permiso(
+                    permiso["task_id"], permiso["id"], decision
+                )
                 if res.get("ok"):
                     return f"✅ Permiso enviado a OpenCode: {permiso.get('detail') or permiso.get('action')}"
                 return f"⚠️ {res.get('error', 'No se pudo enviar la decisión.')}"
-    except Exception as exc:  # noqa: BLE001 - nunca romper el canal de entrada
+    except Exception as exc:
         log.debug("respuesta por chat: %s", exc)
     return None

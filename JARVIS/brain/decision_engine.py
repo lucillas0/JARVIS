@@ -20,10 +20,10 @@ Permission Manager, que es quien pregunta de verdad. Aquí solo se traduce.
 
     python brain/decision_engine.py     # ejemplos y comprobaciones
 """
+
 from __future__ import annotations
 
 import logging
-from typing import Optional
 
 log = logging.getLogger("brain.decision")
 
@@ -48,8 +48,13 @@ POLITICA = (
 
 # Niveles que no son del motor de riesgo (el planner usa "alto/medio/bajo").
 TRADUCCION = {
-    "alto": "high", "media": "medium", "medio": "medium", "bajo": "low",
-    "critico": "critical", "crítico": "critical", "sensible": "high",
+    "alto": "high",
+    "media": "medium",
+    "medio": "medium",
+    "bajo": "low",
+    "critico": "critical",
+    "crítico": "critical",
+    "sensible": "high",
 }
 
 
@@ -64,8 +69,9 @@ def normalizar_riesgo(riesgo: str) -> str:
     r = (riesgo or "").strip().lower()
     if r in ("", "low", "bajo"):
         return "low"
-    return TRADUCCION.get(r, r if r in ("low", "medium", "high", "critical")
-                          else "desconocido")
+    return TRADUCCION.get(
+        r, r if r in ("low", "medium", "high", "critical") else "desconocido"
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -82,9 +88,13 @@ def decidir(riesgo: str, *, contexto: str = "") -> dict:
     # Un riesgo desconocido no encaja en ninguna fila de la política: se cae
     # directamente a preguntar, que es lo prudente.
     if nivel not in ("low", "medium", "high", "critical"):
-        return {"decision": USER_APPROVAL, "nivel": "desconocido", "puede_solo": False,
-                "requiere_confirmacion": True,
-                "motivo": f"Riesgo no reconocido ({riesgo!r}): se pregunta."}
+        return {
+            "decision": USER_APPROVAL,
+            "nivel": "desconocido",
+            "puede_solo": False,
+            "requiere_confirmacion": True,
+            "motivo": f"Riesgo no reconocido ({riesgo!r}): se pregunta.",
+        }
     for decision, nivel_min in POLITICA:
         if nivel == nivel_min:
             requiere = decision in (USER_APPROVAL, CRITICAL)
@@ -96,9 +106,13 @@ def decidir(riesgo: str, *, contexto: str = "") -> dict:
                 "motivo": _motivo(decision, nivel, contexto),
             }
     # Aquí solo se llega con un riesgo que no es ninguno de los cuatro.
-    return {"decision": USER_APPROVAL, "nivel": nivel, "puede_solo": False,
-            "requiere_confirmacion": True,
-            "motivo": f"Nivel de riesgo desconocido ({riesgo}): se pregunta."}
+    return {
+        "decision": USER_APPROVAL,
+        "nivel": nivel,
+        "puede_solo": False,
+        "requiere_confirmacion": True,
+        "motivo": f"Nivel de riesgo desconocido ({riesgo}): se pregunta.",
+    }
 
 
 def _motivo(decision: str, nivel: str, contexto: str) -> str:
@@ -109,8 +123,10 @@ def _motivo(decision: str, nivel: str, contexto: str) -> str:
         return f"Riesgo medio{donde}: se hace, pero queda registrado."
     if decision == USER_APPROVAL:
         return f"Riesgo alto{donde}: hay que preguntar antes de hacerlo."
-    return (f"Riesgo crítico{donde}: no se hace nada sin que el señor lo confirme "
-            f"y se avisa siempre.")
+    return (
+        f"Riesgo crítico{donde}: no se hace nada sin que el señor lo confirme "
+        f"y se avisa siempre."
+    )
 
 
 def requiere_aprobacion(riesgo: str) -> bool:
@@ -130,11 +146,15 @@ def etiquetar_plan(riesgos: list[dict]) -> dict:
     """
     decisiones = {}
     for riesgo in riesgos or []:
-        nivel = riesgo.get("nivel") or riesgo.get("nivel_riesgo") or riesgo.get("riesgo")
+        nivel = (
+            riesgo.get("nivel") or riesgo.get("nivel_riesgo") or riesgo.get("riesgo")
+        )
         d = decidir(nivel)
         decisiones[d["decision"]] = decisiones.get(d["decision"], 0) + 1
-    la_mas_grave = next((d for d in (CRITICAL, USER_APPROVAL, LOW_RISK, AUTONOMOUS)
-                        if d in decisiones), AUTONOMOUS)
+    la_mas_grave = next(
+        (d for d in (CRITICAL, USER_APPROVAL, LOW_RISK, AUTONOMOUS) if d in decisiones),
+        AUTONOMOUS,
+    )
     return {
         "por_decision": decisiones,
         "total": len(riesgos or []),
@@ -148,15 +168,23 @@ def etiquetar_plan(riesgos: list[dict]) -> dict:
 if __name__ == "__main__":
     print("DECISION ENGINE · comprobaciones")
     fallos = 0
-    for riesgo, esperado in (("low", AUTONOMOUS), ("medium", LOW_RISK),
-                             ("high", USER_APPROVAL), ("critical", CRITICAL),
-                             ("sensitive", USER_APPROVAL), ("bajo", AUTONOMOUS),
-                             ("alto", USER_APPROVAL), ("inventado", USER_APPROVAL)):
+    for riesgo, esperado in (
+        ("low", AUTONOMOUS),
+        ("medium", LOW_RISK),
+        ("high", USER_APPROVAL),
+        ("critical", CRITICAL),
+        ("sensitive", USER_APPROVAL),
+        ("bajo", AUTONOMOUS),
+        ("alto", USER_APPROVAL),
+        ("inventado", USER_APPROVAL),
+    ):
         d = decidir(riesgo)
         ok = d["decision"] == esperado
         fallos += 0 if ok else 1
-        print(f"  {'OK ' if ok else 'MAL'} {riesgo:10} -> {d['decision']:14}"
-              f" {d['motivo']}")
+        print(
+            f"  {'OK ' if ok else 'MAL'} {riesgo:10} -> {d['decision']:14}"
+            f" {d['motivo']}"
+        )
     plan = etiquetar_plan([{"nivel": "low"}, {"nivel": "medium"}, {"nivel": "high"}])
     print(f"\n  plan con 3 riesgos -> {plan}")
     print(f"\n{'TODO CORRECTO' if not fallos else f'{fallos} FALLOS'}")

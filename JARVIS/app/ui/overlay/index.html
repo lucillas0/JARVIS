@@ -2,8 +2,10 @@
 <html lang="es">
 <head>
 <meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
 <title>J.A.R.V.I.S. Overlay</title>
 <link rel="stylesheet" href="overlay.css" />
+<link rel="stylesheet" href="hud.css" />
 <script type="importmap">
 {
   "imports": {
@@ -14,9 +16,12 @@
 </script>
 </head>
 <body class="preboot">
+  <header class="hud-masthead">
+    <h1 class="hud-wordmark"><span class="hud-mark" aria-hidden="true"></span>J.A.R.V.I.S.</h1>
+  </header>
   <!-- Fondo interactivo: soporta drop de archivos -->
   <div id="dropArea" class="drop-area">
-    <div id="dropHint" class="drop-hint">Suelta aquí fotos, PDF, documentos… o usa FILES</div>
+    <div id="dropHint" class="drop-hint">Suelta un archivo aquí o abre la pestaña Archivos</div>
   </div>
 
   <!-- Botón cerrar overlay (solo lo oculta) -->
@@ -48,16 +53,20 @@
   <div id="rightColumn" class="right-column">
     <!-- Widget rendimiento (arriba) -->
     <div id="perfWidget" class="widget perf-widget">
-      <div class="widget-title">SYSTEM PERFORMANCE</div>
+      <div class="widget-title">Rendimiento</div>
+      <div class="perf-meters">
       <div class="perf-row">
+        <div class="hud-gauge" aria-hidden="true"></div>
         <span class="perf-label">CPU</span>
         <div class="perf-bar"><div id="perfCpu" class="perf-fill"></div></div>
         <span id="perfCpuTxt" class="perf-val">0%</span>
       </div>
       <div class="perf-row">
+        <div class="hud-gauge" aria-hidden="true"></div>
         <span class="perf-label">RAM</span>
         <div class="perf-bar"><div id="perfMem" class="perf-fill"></div></div>
         <span id="perfMemTxt" class="perf-val">0%</span>
+      </div>
       </div>
     </div>
 
@@ -73,7 +82,7 @@
 
     <!-- Panel de chat con JARVIS (debajo del monitor) -->
     <div id="chatPanel" class="chat-panel">    <div class="chat-head">
-      <span class="chat-head-title"><span id="wsDot" class="ws-dot" title="Sin conexión">●</span> CHAT</span>
+      <span class="chat-head-title"><span id="wsDot" class="ws-dot" title="Sin conexión">●</span> Conversación</span>
         <button id="chatCollapseBtn" class="chat-collapse-btn" title="Colapsar chat (solo micrófono)" aria-label="Colapsar chat">—</button>
       </div>
       <div id="chatLog" class="chat-log"></div>
@@ -101,11 +110,18 @@
   </div>
 
   <!-- Widget apps / archivos (izquierda) -->
-  <div class="widget side-widget">
-    <div class="widget-title">QUICK LAUNCH</div>
-    <div class="side-tabs">
-      <button id="tabApps" class="side-tab active" type="button">APPS</button>
-      <button id="tabFiles" class="side-tab" type="button">FILES</button>
+  <section class="widget side-widget" aria-labelledby="quickTitle">
+    <div class="quick-heading">
+      <span class="quick-mark" aria-hidden="true"></span>
+      <h2 id="quickTitle">Acceso rápido</h2>
+    </div>
+    <div class="side-tabs" role="group" aria-label="Contenido de acceso rápido">
+      <button id="tabApps" class="side-tab active" type="button" aria-controls="sideList" aria-pressed="true">
+        <span class="quick-tab-icon quick-apps-icon" aria-hidden="true"></span>Aplicaciones
+      </button>
+      <button id="tabFiles" class="side-tab" type="button" aria-controls="sideList" aria-pressed="false">
+        <span class="quick-tab-icon quick-files-icon" aria-hidden="true"></span>Archivos
+      </button>
     </div>
     <div class="app-search-wrap">
       <span class="app-search-ico" aria-hidden="true"></span>
@@ -117,14 +133,19 @@
       <div id="navPath" class="nav-path" title="Ruta">…</div>
     </div>
     <div id="sideList" class="side-list files-list"></div>
-  </div>
+    <div class="quick-footer"><output id="quickCount" aria-live="polite"></output></div>
+  </section>
 
   <!-- Destello del marco al arrancar -->
   <div id="bootFrame" class="boot-frame"></div>
 
-  <!-- Cámara + canvas de gestos (ocultos hasta activar) -->
-  <video id="camVideo" muted playsinline class="camera-video"></video>
-    <canvas id="camOverlay" width="320" height="240" class="camera-overlay"></canvas>
+  <div class="gesture-preview">
+    <div class="camera-frame">
+      <video id="camVideo" muted playsinline class="camera-video"></video>
+      <canvas id="camOverlay" width="320" height="240" class="camera-overlay" aria-hidden="true"></canvas>
+    </div>
+    <div id="gestureStatus" class="gesture-status" role="status"></div>
+  </div>
 
   <!-- Puntero de referencia de la mano (visible con gestos activos) -->
   <div id="handCursor" class="hand-cursor" hidden></div>
@@ -150,10 +171,20 @@
         <button id="readerAskBtn" class="reader-ask-btn" title="Preguntar a JARVIS">➤</button>
       </div>
     </div>
+    <nav id="readerGallery" class="reader-gallery" aria-label="Navegar por las fotos" hidden>
+      <button id="readerPrevious" class="reader-btn" type="button" aria-label="Foto anterior">← Anterior</button>
+      <output id="readerPosition" aria-live="polite"></output>
+      <button id="readerNext" class="reader-btn" type="button" aria-label="Foto siguiente">Siguiente →</button>
+    </nav>
   </div>
 
-  <!-- Mini JARVIS: orbe vivo en la esquina inferior derecha -->
-  <div id="orbStage" class="orb-stage"></div>
+  <div class="hud-core">
+    <div class="hud-reticle" aria-hidden="true"></div>
+    <div class="hud-orbit" aria-hidden="true"></div>
+    <div class="hud-iris" aria-hidden="true"></div>
+    <div id="orbStage" class="orb-stage" aria-hidden="true"></div>
+    <div id="reactorState" class="hud-reactor-state" aria-hidden="true">En reposo</div>
+  </div>
 
   <!-- Estado de JARVIS: barra visible SIEMPRE, incluso con una web abierta -->
   <div id="thinkTree" class="think-tree">

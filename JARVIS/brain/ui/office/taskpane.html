@@ -1,0 +1,114 @@
+<!DOCTYPE html>
+<!-- =========================================================================
+     JARVIS · panel de Word
+     =========================================================================
+     Se sirve desde JARVIS (/static/office/) para que la API sea del mismo origen.
+     Sin Word (o abierto en un navegador) sigue sirviendo para probar la
+     conexion y ver los cambios; solo no puede escribir en el documento.
+     ========================================================================= -->
+<html lang="es">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>JARVIS</title>
+  <link rel="stylesheet" href="taskpane.css">
+  <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  <script src="api.js"></script>
+  <script src="taskpane.js" defer></script>
+</head>
+<body>
+  <header class="cabecera">
+    <div class="marca">
+      <span class="orbe" aria-hidden="true"></span>
+      <h1>JARVIS</h1>
+    </div>
+    <button id="boton-config" class="icono" type="button"
+            aria-expanded="false" aria-controls="config"
+            title="Configuracion">&#9881;</button>
+  </header>
+
+  <p id="aviso-motor" class="aviso" hidden>
+    Esto no esta dentro de Word: se puede probar la conexion y ver los cambios,
+    pero no escribir en el documento.
+  </p>
+
+  <section id="config" class="panel" hidden aria-label="Configuracion">
+    <h2>Configuracion</h2>
+    <label for="url">Direccion de JARVIS</label>
+    <input id="url" type="url" spellcheck="false" placeholder="http://127.0.0.1:8000">
+
+    <label for="token">Token</label>
+    <input id="token" type="password" autocomplete="off" spellcheck="false"
+           placeholder="El de la pagina /entrar">
+
+    <label for="proyecto">Carpeta de proyectos</label>
+    <input id="proyecto" type="text" spellcheck="false"
+           placeholder="C:/Users/.../proyecto (vacio = la del documento)">
+    <p class="nota">
+      El token se guarda en el almacen de este panel, en tu equipo. No se envia
+      a ningun sitio que no sea tu JARVIS. Tambien vale dejarlo en el equipo:
+      el panel lo busca en <code>%APPDATA%\JARVIS\office-plugin.json</code>.
+    </p>
+
+    <div class="fila">
+      <button id="guardar" type="button" class="principal">Guardar</button>
+      <button id="probar" type="button" class="secundario">Probar conexion</button>
+    </div>
+  </section>
+
+  <main>
+    <section class="panel" aria-labelledby="titulo-preguntar">
+      <h2 id="titulo-preguntar">Preguntar</h2>
+      <label class="oculto" for="peticion">Lo que le preguntas a JARVIS</label>
+      <textarea id="peticion" rows="4"
+                placeholder="Escribe lo que quieres, o trae la seleccion del documento."></textarea>
+      <div class="fila">
+        <button id="traer" type="button" class="secundario">Traer seleccion</button>
+        <button id="preguntar" type="button" class="principal">Escribir en el cursor</button>
+      </div>
+      <div class="fila">
+        <button id="reescribir" type="button" class="secundario">Reescribir la seleccion</button>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="titulo-opencode">
+      <h2 id="titulo-opencode">OpenCode</h2>
+      <label class="oculto" for="idea">Que quieres que programe</label>
+      <textarea id="idea" rows="3"
+                placeholder="Que quieres que programe. Se para a pedirte permiso cuando tiene el plan."></textarea>
+      <label for="proyecto-tarea">Carpeta del proyecto (vacio = la configurada)</label>
+      <input id="proyecto-tarea" type="text" spellcheck="false">
+      <button id="programar" type="button" class="principal">Programar con OpenCode</button>
+
+      <div id="plan" class="plan" hidden>
+        <h3>Plan propuesto</h3>
+        <p class="nota">No se aprueba solo: leelo y decide.</p>
+        <pre id="plan-texto"></pre>
+        <div class="fila">
+          <button id="aprobar" type="button" class="peligro">Aprobar y seguir</button>
+          <button id="cancelar-tarea" type="button" class="secundario">Cancelar la tarea</button>
+        </div>
+      </div>
+    </section>
+
+    <section class="panel" aria-labelledby="titulo-documento">
+      <h2 id="titulo-documento">Documento</h2>
+      <div class="fila">
+        <button id="cambios" type="button" class="secundario">Ver los cambios pendientes</button>
+      </div>
+      <p class="nota">Consulta el estado de Git de la carpeta del proyecto y lo
+        escribe donde este el cursor.</p>
+    </section>
+
+    <section class="panel" aria-labelledby="titulo-actividad">
+      <h2 id="titulo-actividad">Actividad</h2>
+      <pre id="salida" aria-live="polite" tabindex="0"></pre>
+    </section>
+  </main>
+
+  <footer>
+    <span>JARVIS para Word</span>
+    <span id="estado-motor" class="punto" title="Sin comprobar">&#9679;</span>
+  </footer>
+</body>
+</html>

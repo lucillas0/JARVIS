@@ -16,6 +16,7 @@ Nada de esto anade dependencias: `urllib.request` viene en la stdlib.
 
 La clave **nunca** se escribe en un log, ni se devuelve, ni viaja en un evento.
 """
+
 from __future__ import annotations
 
 import json
@@ -23,7 +24,6 @@ import logging
 import threading
 import urllib.error
 import urllib.request
-from typing import Optional
 
 from config import Config
 
@@ -57,7 +57,8 @@ def modelos_configurados() -> dict:
     return {
         "default": Config.GROQ_DEFAULT_MODEL or Config.GROQ_MODEL_FAST,
         "fast": Config.GROQ_FAST_MODEL or Config.GROQ_MODEL_LIGHT,
-        "reasoning": Config.GROQ_REASONING_MODEL or Config.GROQ_DEFAULT_MODEL
+        "reasoning": Config.GROQ_REASONING_MODEL
+        or Config.GROQ_DEFAULT_MODEL
         or Config.GROQ_MODEL_FAST,
         "vision": Config.GROQ_MODEL_VISION or Config.GROQ_MODEL_FAST,
     }
@@ -83,29 +84,37 @@ def modelos_configurados() -> dict:
 _USER_AGENT = "openai-python/1.40.0"
 
 
-def _peticion(metodo: str, url: str, cuerpo: Optional[dict], *,
-              timeout: float, stream: bool = False,
-              cancelacion: Optional[threading.Event] = None):
+def _peticion(
+    metodo: str,
+    url: str,
+    cuerpo: dict | None,
+    *,
+    timeout: float,
+    stream: bool = False,
+    cancelacion: threading.Event | None = None,
+):
     """Una llamada a la API de Groq. Devuelve la respuesta HTTP abierta."""
     if not tiene_clave():
-        raise errors.AIError(errors.NO_KEY, "No hay clave de Groq puesta.",
-                             PROVEEDOR)
+        raise errors.AIError(errors.NO_KEY, "No hay clave de Groq puesta.", PROVEEDOR)
     datos = None if cuerpo is None else json.dumps(cuerpo).encode("utf-8")
-    cabeceras = {"Authorization": f"Bearer {_clave()}",
-                "Accept": "text/event-stream" if stream else _CT,
-                "User-Agent": _USER_AGENT}
+    cabeceras = {
+        "Authorization": f"Bearer {_clave()}",
+        "Accept": "text/event-stream" if stream else _CT,
+        "User-Agent": _USER_AGENT,
+    }
     if datos is not None:
         cabeceras["Content-Type"] = _CT
-    peticion = urllib.request.Request(url, data=datos, headers=cabeceras,
-                                      method=metodo)
+    peticion = urllib.request.Request(url, data=datos, headers=cabeceras, method=metodo)
     try:
         return urllib.request.urlopen(peticion, timeout=max(_TIMEOUT_MINIMO, timeout))
     except urllib.error.HTTPError as exc:
         cuerpo_error = ""
         try:
             cuerpo_error = exc.read().decode("utf-8", "replace")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "ai_gateway/providers/groq.py.modulo")
         espera = _retry_after(exc.headers)
         raise errors.desde_http(exc.code, cuerpo_error, PROVEEDOR, espera) from None
     except (urllib.error.URLError, TimeoutError, OSError) as exc:
@@ -125,9 +134,13 @@ def listar_modelos(timeout: float = 12.0) -> list[dict]:
     respuesta = _peticion("GET", f"{base_url()}/models", None, timeout=timeout)
     try:
         datos = json.loads(respuesta.read().decode("utf-8", "replace"))
-    except Exception as exc:  # noqa: BLE001
-        raise errors.AIError(errors.MALFORMED, "La lista de modelos no es JSON",
-                             PROVEEDOR, cuerpo=str(exc)) from None
+    except Exception as exc:
+        raise errors.AIError(
+            errors.MALFORMED,
+            "La lista de modelos no es JSON",
+            PROVEEDOR,
+            cuerpo=str(exc),
+        ) from None
     finally:
         _cerrar(respuesta)
     if isinstance(datos, dict):
@@ -135,22 +148,28 @@ def listar_modelos(timeout: float = 12.0) -> list[dict]:
     return [d for d in (datos or []) if isinstance(d, dict)]
 
 
-def comprobar(clave_override: str = "", modelo: str = "",
-              timeout: float = 15.0) -> dict:
+def comprobar(
+    clave_override: str = "", modelo: str = "", timeout: float = 15.0
+) -> dict:
     """Prueba de conexion real: un ping de 1 token.
 
     Es la unica llamada de coste que hace el gateway, y solo cuando se pide.
     Devuelve el estado real; si la clave no vale, lo dice con el codigo.
     """
     global _clave_prueba
-    anterior, _clave_prueba = _clave_prueba, clave_override or None
+    _anterior, _clave_prueba = _clave_prueba, clave_override or None
     try:
         respuesta = _peticion(
-            "POST", f"{base_url()}/chat/completions",
-            {"model": modelo or modelos_configurados()["fast"],
-             "messages": [{"role": "user", "content": "ok"}],
-             "max_tokens": 1, "temperature": 0},
-            timeout=timeout)
+            "POST",
+            f"{base_url()}/chat/completions",
+            {
+                "model": modelo or modelos_configurados()["fast"],
+                "messages": [{"role": "user", "content": "ok"}],
+                "max_tokens": 1,
+                "temperature": 0,
+            },
+            timeout=timeout,
+        )
         try:
             cuerpo = json.loads(respuesta.read().decode("utf-8", "replace"))
         finally:
@@ -158,46 +177,71 @@ def comprobar(clave_override: str = "", modelo: str = "",
         modelo_usado = ""
         if isinstance(cuerpo, dict):
             modelo_usado = str((cuerpo.get("model") or "")[:80])
-        return {"ok": True, "estado": "CONNECTED", "modelo": modelo_usado,
-                "detalle": "Groq ha contestado."}
+        return {
+            "ok": True,
+            "estado": "CONNECTED",
+            "modelo": modelo_usado,
+            "detalle": "Groq ha contestado.",
+        }
     except errors.AIError as exc:
-        return {"ok": False, "estado": _estado_de(exc.tipo), "modelo": modelo,
-                "error": exc.para_human(), "tipo": exc.tipo, "codigo": exc.estado,
-                "detalle": errors.sano(exc)}
+        return {
+            "ok": False,
+            "estado": _estado_de(exc.tipo),
+            "modelo": modelo,
+            "error": exc.para_human(),
+            "tipo": exc.tipo,
+            "codigo": exc.estado,
+            "detalle": errors.sano(exc),
+        }
 
 
 # La clave que se usa en la prueba. None = la de configuracion. Se guarda solo
 # durante la llamada y se borra en el finally: nunca se imprime ni se devuelve.
-_clave_prueba: Optional[str] = None
+_clave_prueba: str | None = None
 
 
 def _estado_de(tipo: str) -> str:
-    return {errors.AUTH_ERROR: "AUTH_ERROR", errors.FORBIDDEN: "AUTH_ERROR",
-            errors.RATE_LIMITED: "RATE_LIMITED", errors.TIMEOUT: "DISCONNECTED",
-            errors.NETWORK: "DISCONNECTED", errors.UNAVAILABLE: "ERROR",
-            errors.NOT_FOUND: "ERROR", errors.NO_KEY: "DISCONNECTED",
-            errors.MALFORMED: "ERROR"}.get(tipo, "ERROR")
+    return {
+        errors.AUTH_ERROR: "AUTH_ERROR",
+        errors.FORBIDDEN: "AUTH_ERROR",
+        errors.RATE_LIMITED: "RATE_LIMITED",
+        errors.TIMEOUT: "DISCONNECTED",
+        errors.NETWORK: "DISCONNECTED",
+        errors.UNAVAILABLE: "ERROR",
+        errors.NOT_FOUND: "ERROR",
+        errors.NO_KEY: "DISCONNECTED",
+        errors.MALFORMED: "ERROR",
+    }.get(tipo, "ERROR")
 
 
 # --------------------------------------------------------------------------- #
 # Chat
 # --------------------------------------------------------------------------- #
-def completar(mensajes: list[dict], modelo: str, *, temperature: float = 0.7,
-              max_tokens: Optional[int] = None,
-              vision: Optional[str] = None,
-              tools: Optional[list] = None,
-              timeout: float = 45.0,
-              cancelar: Optional[threading.Event] = None) -> dict:
+def completar(
+    mensajes: list[dict],
+    modelo: str,
+    *,
+    temperature: float = 0.7,
+    max_tokens: int | None = None,
+    vision: str | None = None,
+    tools: list | None = None,
+    timeout: float = 45.0,
+    cancelar: threading.Event | None = None,
+) -> dict:
     """Una llamada sin streaming. Devuelve el texto y el uso real de tokens."""
-    cuerpo = {"model": modelo, "messages": _preparar(mensajes, vision),
-              "temperature": temperature}
+    cuerpo = {
+        "model": modelo,
+        "messages": _preparar(mensajes, vision),
+        "temperature": temperature,
+    }
     if max_tokens:
         cuerpo["max_tokens"] = int(max_tokens)
     if tools:
         cuerpo["tools"] = tools
         cuerpo["tool_choice"] = "auto"
-    respuesta = _peticion("POST", f"{base_url()}/chat/completions", cuerpo,
-                          timeout=timeout)
+    respuesta = _peticion(
+        "POST", f"{base_url()}/chat/completions", cuerpo, timeout=timeout
+    )
     try:
         crudo = respuesta.read()
     finally:
@@ -205,36 +249,56 @@ def completar(mensajes: list[dict], modelo: str, *, temperature: float = 0.7,
     datos = _json(crudo)
     texto, llamadas = _elegir_mensaje(datos)
     if not texto and not llamadas:
-        raise errors.AIError(errors.MALFORMED, "Groq no devolvio texto.",
-                             PROVEEDOR, cuerpo=json.dumps(datos)[:400])
-    return {"texto": texto, "tool_calls": llamadas, "usage": _uso(datos),
-            "modelo": str(datos.get("model") or modelo), "raw": datos}
+        raise errors.AIError(
+            errors.MALFORMED,
+            "Groq no devolvio texto.",
+            PROVEEDOR,
+            cuerpo=json.dumps(datos)[:400],
+        )
+    return {
+        "texto": texto,
+        "tool_calls": llamadas,
+        "usage": _uso(datos),
+        "modelo": str(datos.get("model") or modelo),
+        "raw": datos,
+    }
 
 
 _ultimo_stream: dict = {}
 
 
-def transmitir(mensajes: list[dict], modelo: str, *,
-               temperature: float = 0.7, max_tokens: Optional[int] = None,
-               vision: Optional[str] = None, tools: Optional[list] = None,
-               timeout: float = 45.0,
-               cancelar: Optional[threading.Event] = None):
+def transmitir(
+    mensajes: list[dict],
+    modelo: str,
+    *,
+    temperature: float = 0.7,
+    max_tokens: int | None = None,
+    vision: str | None = None,
+    tools: list | None = None,
+    timeout: float = 45.0,
+    cancelar: threading.Event | None = None,
+):
     """Generador de trozos de texto (Server-Sent Events).
 
     Cada trozo sale en cuanto llega, que es lo que permite que JARVIS Live
     escriba la respuesta mientras se genera. Si el señor cancela, se para en el
     siguiente trozo y se cierra la respuesta.
     """
-    cuerpo = {"model": modelo, "messages": _preparar(mensajes, vision),
-              "temperature": temperature, "stream": True,
-              "stream_options": {"include_usage": True}}
+    cuerpo = {
+        "model": modelo,
+        "messages": _preparar(mensajes, vision),
+        "temperature": temperature,
+        "stream": True,
+        "stream_options": {"include_usage": True},
+    }
     if max_tokens:
         cuerpo["max_tokens"] = int(max_tokens)
     if tools:
         cuerpo["tools"] = tools
         cuerpo["tool_choice"] = "auto"
-    respuesta = _peticion("POST", f"{base_url()}/chat/completions", cuerpo,
-                          timeout=timeout, stream=True)
+    respuesta = _peticion(
+        "POST", f"{base_url()}/chat/completions", cuerpo, timeout=timeout, stream=True
+    )
     texto = []
     uso: dict = {}
     global _ultimo_stream
@@ -242,8 +306,12 @@ def transmitir(mensajes: list[dict], modelo: str, *,
         for linea in respuesta:
             if cancelar is not None and cancelar.is_set():
                 log.info("peticion a Groq cancelada a mitad")
-                _ultimo_stream = {"cancelado": True, "texto": "".join(texto),
-                                  "usage": uso, "modelo": modelo}
+                _ultimo_stream = {
+                    "cancelado": True,
+                    "texto": "".join(texto),
+                    "usage": uso,
+                    "modelo": modelo,
+                }
                 return
             crudo = linea.decode("utf-8", "replace").strip()
             if not crudo or not crudo.startswith("data:"):
@@ -269,8 +337,12 @@ def transmitir(mensajes: list[dict], modelo: str, *,
         _cerrar(respuesta)
     # Un generador no puede "devolver" un valor, asi que el resumen de la
     # transmision queda a mano para quien lo consume.
-    _ultimo_stream = {"cancelado": False, "texto": "".join(texto), "usage": uso,
-                      "modelo": modelo}
+    _ultimo_stream = {
+        "cancelado": False,
+        "texto": "".join(texto),
+        "usage": uso,
+        "modelo": modelo,
+    }
     log.debug("Groq en streaming: %d caracteres", len(_ultimo_stream["texto"]))
 
 
@@ -289,11 +361,13 @@ def _json(crudo: bytes) -> dict:
     try:
         datos = json.loads(crudo.decode("utf-8", "replace"))
     except ValueError as exc:
-        raise errors.AIError(errors.MALFORMED, "Groq no devolvio JSON.",
-                             PROVEEDOR, cuerpo=str(exc)) from None
+        raise errors.AIError(
+            errors.MALFORMED, "Groq no devolvio JSON.", PROVEEDOR, cuerpo=str(exc)
+        ) from None
     if not isinstance(datos, dict):
-        raise errors.AIError(errors.MALFORMED, "Groq devolvio algo que no es un objeto.",
-                             PROVEEDOR)
+        raise errors.AIError(
+            errors.MALFORMED, "Groq devolvio algo que no es un objeto.", PROVEEDOR
+        )
     return datos
 
 
@@ -337,13 +411,21 @@ def _uso(datos: dict) -> dict:
     if not isinstance(salida, int):
         salida = None
     if not isinstance(total, int):
-        total = (entrada + salida) if isinstance(entrada, int) and isinstance(salida, int) else None
+        total = (
+            (entrada + salida)
+            if isinstance(entrada, int) and isinstance(salida, int)
+            else None
+        )
     # Groq no devuelve precio. Se dice "unknown" y no se calcula nada.
-    return {"input_tokens": entrada, "output_tokens": salida, "total_tokens": total,
-            "cost": "unknown"}
+    return {
+        "input_tokens": entrada,
+        "output_tokens": salida,
+        "total_tokens": total,
+        "cost": "unknown",
+    }
 
 
-def _preparar(mensajes: list[dict], vision: Optional[str]) -> list[dict]:
+def _preparar(mensajes: list[dict], vision: str | None) -> list[dict]:
     """Si hay imagen, se manda en el ultimo mensaje de usuario (formato Groq)."""
     if not vision:
         return [dict(m) for m in mensajes]
@@ -351,15 +433,19 @@ def _preparar(mensajes: list[dict], vision: Optional[str]) -> list[dict]:
     sistema = [m for m in mensajes if m.get("role") == "system"]
     ultimo = sin_sistema[-1] if sin_sistema else {"role": "user", "content": ""}
     resto = sin_sistema[:-1]
-    contenido = [{"type": "text", "text": ultimo.get("content") or ""},
-                 {"type": "image_url",
-                  "image_url": {"url": f"data:image/png;base64,{vision}"}}]
-    return sistema + resto + [{"role": ultimo.get("role", "user"),
-                               "content": contenido}]
+    contenido = [
+        {"type": "text", "text": ultimo.get("content") or ""},
+        {"type": "image_url", "image_url": {"url": f"data:image/png;base64,{vision}"}},
+    ]
+    return (
+        sistema + resto + [{"role": ultimo.get("role", "user"), "content": contenido}]
+    )
 
 
 def _cerrar(respuesta) -> None:
     try:
         respuesta.close()
-    except Exception:  # noqa: BLE001
-        pass
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "ai_gateway/providers/groq.py.modulo")

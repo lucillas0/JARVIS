@@ -2,9 +2,12 @@
 
 Se ejecuta desde setup_brain.bat (cwd = brain/).
 """
+
 import struct
 import zlib
 from pathlib import Path
+
+# Para registrar los fallos que se tragan a proposito.
 
 BRAIN_DIR = Path(__file__).resolve().parent.parent
 ROOT = BRAIN_DIR.parent
@@ -27,7 +30,9 @@ def _circle_png(size: int = 256) -> bytes:
                 c1 = (10, 60, 110)
                 c2 = (60, 220, 255)
                 grad = 0.35 + 0.65 * (1 - t)
-                color = tuple(int((c1[i] * (1 - grad)) + (c2[i] * grad)) for i in range(3))
+                color = tuple(
+                    int((c1[i] * (1 - grad)) + (c2[i] * grad)) for i in range(3)
+                )
             elif dist <= r:
                 edge = int(90 * (1 - (dist - r * 0.86) / (r * 0.14)))
                 color = (max(0, edge - 40), edge, 255)
@@ -40,10 +45,15 @@ def _circle_png(size: int = 256) -> bytes:
 
     def chunk(tag, data):
         c = struct.pack(">I", len(data)) + tag + data
-        c += struct.pack(">I", zlib.crc32(tag + data) & 0xffffffff)
+        c += struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
         return c
 
-    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", ihdr) + chunk(b"IDAT", raw) + chunk(b"IEND", b"")
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", ihdr)
+        + chunk(b"IDAT", raw)
+        + chunk(b"IEND", b"")
+    )
 
 
 def _pngs_to_ico(png_by_size: dict[int, bytes]) -> bytes:
@@ -71,14 +81,18 @@ def main() -> None:
     try:
         sizes = {s: _circle_png(s) for s in (16, 32, 48, 64, 128, 256)}
         (APP_ASSETS / "icon.ico").write_bytes(_pngs_to_ico(sizes))
-    except Exception:
-        pass
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "scripts/make_assets.py.modulo")
 
     # Audio del Modo Despertar
     theme = ASSETS / "audio" / "wake-up-theme.mp3"
     if not theme.exists():
-        for c in [ROOT.parent / "codigo-mvp" / "assets" / "audio" / "wake-up-theme.mp3",
-                  ROOT / "assets" / "wake-up-theme.mp3"]:
+        for c in [
+            ROOT.parent / "codigo-mvp" / "assets" / "audio" / "wake-up-theme.mp3",
+            ROOT / "assets" / "wake-up-theme.mp3",
+        ]:
             if c.exists():
                 theme.write_bytes(c.read_bytes())
                 break

@@ -10,11 +10,11 @@ Reglas:
   peticiones todavía se enseña como `SIN DATOS`, no como `ERROR`.
 - La clave **nunca** se devuelve ni se enseña: solo si hay o no hay.
 """
+
 from __future__ import annotations
 
 import logging
 import time
-from typing import Optional
 
 from config import Config
 
@@ -45,41 +45,92 @@ def proveedores() -> list[dict]:
     with _cache_lock:
         if time.time() - _cache["at"] < 5.0 and _cache["datos"]:
             return [dict(p) for p in _cache["datos"]]
+    try:
+        Config.recargar_claves()
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "ai_gateway.health.proveedores")
     datos = []
     hab = registry.habilitados()
-    claves = {"groq": bool(Config.GROQ_API_KEY),
-              "gemini": bool(Config.GEMINI_API_KEY),
-              "openrouter": bool(Config.OPENROUTER_API_KEY)}
+    import os as _os
+
+    claves = {
+        "groq": bool(
+            (
+                getattr(Config, "GROQ_API_KEY", "")
+                or _os.environ.get("GROQ_API_KEY", "")
+            ).strip()
+        ),
+        "gemini": bool(
+            (
+                getattr(Config, "GEMINI_API_KEY", "")
+                or _os.environ.get("GEMINI_API_KEY", "")
+            ).strip()
+        ),
+        "openrouter": bool(
+            (
+                getattr(Config, "OPENROUTER_API_KEY", "")
+                or _os.environ.get("OPENROUTER_API_KEY", "")
+            ).strip()
+        ),
+    }
     filas = stats.listar(_TTL, 200)
     for nombre in ("groq", "gemini", "openrouter", "ollama"):
         propias = [f for f in filas if f.get("provider") == nombre]
         ultima = propias[-1] if propias else None
         ultimo_error = next((f for f in reversed(propias) if not f["ok"]), None)
-        estado = _estado(nombre, hab, claves, propia=propias, ultima=ultima,
-                         ultimo_error=ultimo_error)
-        datos.append({
-            "id": nombre,
-            "estado": estado,
-            "habilitado": bool(hab.get(nombre, True)),
-            "tiene_clave": bool(claves.get(nombre, False)) if nombre in claves else True,
-            "peticiones": len(propias),
-            "fallos": sum(1 for f in propias if not f["ok"]),
-            "ultimo_uso": ({"at": ultima["at"], "model": ultima.get("model"),
-                            "latency_ms": ultima.get("latency_ms"),
-                            "tokens": ultima.get("total_tokens")}
-                           if ultima else None),
-            "ultimo_error": ({"at": ultimo_error["at"], "tipo": ultimo_error.get("error_kind")}
-                             if ultimo_error else None),
-            "detalle": _detalle(estado, nombre),
-        })
+        estado = _estado(
+            nombre,
+            hab,
+            claves,
+            propia=propias,
+            ultima=ultima,
+            ultimo_error=ultimo_error,
+        )
+        datos.append(
+            {
+                "id": nombre,
+                "estado": estado,
+                "habilitado": bool(hab.get(nombre, True)),
+                "tiene_clave": bool(claves.get(nombre, False))
+                if nombre in claves
+                else True,
+                "peticiones": len(propias),
+                "fallos": sum(1 for f in propias if not f["ok"]),
+                "ultimo_uso": (
+                    {
+                        "at": ultima["at"],
+                        "model": ultima.get("model"),
+                        "latency_ms": ultima.get("latency_ms"),
+                        "tokens": ultima.get("total_tokens"),
+                    }
+                    if ultima
+                    else None
+                ),
+                "ultimo_error": (
+                    {"at": ultimo_error["at"], "tipo": ultimo_error.get("error_kind")}
+                    if ultimo_error
+                    else None
+                ),
+                "detalle": _detalle(estado, nombre),
+            }
+        )
     with _cache_lock:
         _cache["at"] = time.time()
         _cache["datos"] = datos
     return [dict(d) for d in datos]
 
 
-def _estado(nombre: str, hab: dict, claves: dict, *, propia: list, ultima: Optional[dict],
-            ultimo_error: Optional[dict]) -> str:
+def _estado(
+    nombre: str,
+    hab: dict,
+    claves: dict,
+    *,
+    propia: list,
+    ultima: dict | None,
+    ultimo_error: dict | None,
+) -> str:
     if nombre in claves and not claves[nombre]:
         return SIN_CLAVE
     if not hab.get(nombre, True):
@@ -92,11 +143,17 @@ def _estado(nombre: str, hab: dict, claves: dict, *, propia: list, ultima: Optio
 
 
 def _estado_de_error(tipo: str) -> str:
-    return {"auth_error": AUTH_ERROR, "forbidden": AUTH_ERROR,
-            "rate_limited": RATE_LIMITED, "timeout": TIMEOUT,
-            "network": DESCONECTADO, "no_key": SIN_CLAVE,
-            "unavailable": ERROR, "not_found": ERROR,
-            "malformed": ERROR}.get(tipo, ERROR)
+    return {
+        "auth_error": AUTH_ERROR,
+        "forbidden": AUTH_ERROR,
+        "rate_limited": RATE_LIMITED,
+        "timeout": TIMEOUT,
+        "network": DESCONECTADO,
+        "no_key": SIN_CLAVE,
+        "unavailable": ERROR,
+        "not_found": ERROR,
+        "malformed": ERROR,
+    }.get(tipo, ERROR)
 
 
 def _detalle(estado: str, nombre: str) -> str:
@@ -124,10 +181,10 @@ def estado_global() -> str:
     con_clave = [p for p in datos if p.get("tiene_clave")]
     locales = [p for p in datos if p["id"] == "ollama"]
     candidatos = con_clave or locales
-    estados = [p["estado"] for p in candidatos if p["habilitado"]] or \
-              [p["estado"] for p in candidatos]
-    for malo in (AUTH_ERROR, RATE_LIMITED, TIMEOUT, DESCONECTADO, APAGADO,
-                 ERROR):
+    estados = [p["estado"] for p in candidatos if p["habilitado"]] or [
+        p["estado"] for p in candidatos
+    ]
+    for malo in (AUTH_ERROR, RATE_LIMITED, TIMEOUT, DESCONECTADO, APAGADO, ERROR):
         if malo in estados:
             return malo
     if CONNECTED in estados:
@@ -140,7 +197,7 @@ def probar(proveedor: str = "groq", clave: str = "") -> dict:
     from . import gateway as _gateway
 
     resultado = _gateway.probar(proveedor, clave)
-    with _cache_lock:                      # el estado acaba de cambiar
+    with _cache_lock:  # el estado acaba de cambiar
         _cache["at"] = 0.0
     log.info("prueba de %s: %s", proveedor, resultado.get("estado"))
     return resultado

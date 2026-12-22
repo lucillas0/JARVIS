@@ -4,25 +4,28 @@ El bot entra al canal de voz del propietario, escucha solo a él (VAD por
 energía), transcribe (Whisper), responde el brain y habla (Piper).
 Half-duplex: mientras suena su propia voz ignora el micro (anti-eco).
 """
+
 import asyncio
-import io
 import logging
 import os
 import re
 import sys
-import tempfile
 import threading
 import time
 import wave
+from typing import ClassVar
 
 import numpy as np
+from errores import silenciado
 
 try:
     from discord.sinks import Sink as _SinkBase
 except Exception:  # sin pycord: base neutra para tests/unit
+
     class _SinkBase:
         def __init__(self, *a, **k):
             pass
+
 
 log = logging.getLogger("integrations.voice_call")
 
@@ -31,18 +34,31 @@ def _wire_pycord_logs():
     """Vuelca los logs internos de voz de pycord (descifrado DAVE, router) a fichero."""
     try:
         from config import DATA_DIR as _DD
+
         p = os.path.join(str(_DD), "discord_voice.log")
         h = logging.FileHandler(p, encoding="utf-8")
-        h.setFormatter(logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s"))
-        for name in ("discord.voice", "discord.voice.receive", "discord.gateway",
-                     "discord.voice.receive.router", "discord.client"):
+        h.setFormatter(
+            logging.Formatter("%(asctime)s %(name)s %(levelname)s %(message)s")
+        )
+        for name in (
+            "discord.voice",
+            "discord.voice.receive",
+            "discord.gateway",
+            "discord.voice.receive.router",
+            "discord.client",
+        ):
             lg = logging.getLogger(name)
             lg.setLevel(logging.DEBUG)
-            if not any(isinstance(x, logging.FileHandler) and
-                       getattr(x, "baseFilename", "") == p for x in lg.handlers):
+            if not any(
+                isinstance(x, logging.FileHandler)
+                and getattr(x, "baseFilename", "") == p
+                for x in lg.handlers
+            ):
                 lg.addHandler(h)
-    except Exception:
-        pass
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "integrations/voice_call.py.modulo")
 
 
 _wire_pycord_logs()
@@ -52,13 +68,18 @@ def _vlog(**kw):
     """Traza de voz en fichero para diagnóstico (una línea JSON por evento)."""
     try:
         import json as _js
+
         from config import DATA_DIR as _DD
+
         p = os.path.join(str(_DD), "voice_debug.log")
         kw.setdefault("t", round(time.time(), 2))
         with open(p, "a", encoding="utf-8") as f:
             f.write(_js.dumps(kw, ensure_ascii=False) + "\n")
-    except Exception:
-        pass
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "integrations/voice_call.py.modulo")
+
 
 FRAME_BYTES = 960 * 2 * 2  # 20 ms PCM s16le 48 kHz estéreo
 VAD_RMS = int(os.environ.get("JARVIS_VAD_RMS", "400"))
@@ -73,9 +94,11 @@ def ensure_opus() -> bool:
     """Carga libopus (DLL incluida en pyogg) en discord.opus."""
     try:
         from discord import opus
+
         if opus.is_loaded():
             return True
         import glob
+
         cands = []
         for base in sys.path:
             cands += glob.glob(os.path.join(base, "pyogg", "opus.dll"))
@@ -86,7 +109,8 @@ def ensure_opus() -> bool:
                 if opus.is_loaded():
                     log.info("Opus cargado desde %s", dll)
                     return True
-            except Exception:
+            except Exception as _exc:
+                silenciado(_exc, "integrations/voice_call.py.ensure_opus")
                 continue
         log.warning("Opus no encontrado: la voz de Discord no funcionará.")
         return False
@@ -98,6 +122,7 @@ def ensure_opus() -> bool:
 def ffmpeg_exe() -> str:
     try:
         import imageio_ffmpeg
+
         return imageio_ffmpeg.get_ffmpeg_exe()
     except Exception:
         return "ffmpeg"
@@ -136,7 +161,7 @@ class VadSink(_SinkBase):
 
     # pycord 2.8 exige estos atributos a todo sink (ni su WaveSink los trae:
     # recepción rota a ese nivel). Sin ellos start_recording ni arranca.
-    __sink_listeners__ = []
+    __sink_listeners__: ClassVar[list] = []
 
     def walk_children(self):
         return []
@@ -145,12 +170,15 @@ class VadSink(_SinkBase):
         # Queremos PCM decodificado, no paquetes opus crudos.
         return False
 
-    def __init__(self, owner_id: int, emit, rms_threshold: int = VAD_RMS,
-                 on_barge=None):
+    def __init__(
+        self, owner_id: int, emit, rms_threshold: int = VAD_RMS, on_barge=None
+    ):
         try:
             _SinkBase.__init__(self)
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "integrations/voice_call.py.modulo")
         self.owner_id = int(owner_id)
         self.emit = emit
         self.on_barge = on_barge
@@ -213,20 +241,23 @@ class VadSink(_SinkBase):
         self.last_write_ts = time.monotonic()
         try:
             self.uids_seen[uid] = self.uids_seen.get(uid, 0) + 1
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "integrations/voice_call.py.modulo")
         if uid != self.owner_id or len(pcm) < 2:
             return
         self.frames_owner += 1
         self.bytes_owner += len(pcm)
         try:
             _r = frame_rms(pcm[:FRAME_BYTES] if len(pcm) >= FRAME_BYTES else pcm)
-            if _r > self.rms_max:
-                self.rms_max = _r
+            self.rms_max = max(self.rms_max, _r)
             if _r >= self.rms_threshold:
                 self.rms_over += 1
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "integrations/voice_call.py.modulo")
         if time.monotonic() < self.drop_until:
             # Posible barge-in: el owner habla mientras suena el bot.
             if _r >= self.rms_threshold:
@@ -274,10 +305,11 @@ class VadSink(_SinkBase):
                         self._in_speech = False
         if emit_now:
             try:
-                _vlog(event="emit", sec=round(self._speech_sec, 2),
-                      bytes=len(emit_now))
-            except Exception:
-                pass
+                _vlog(event="emit", sec=round(self._speech_sec, 2), bytes=len(emit_now))
+            except Exception as _exc:
+                from errores import silenciado
+
+                silenciado(_exc, "integrations/voice_call.py.modulo")
             try:
                 self.emit(self.owner_id, emit_now)
             except Exception as e:
@@ -288,8 +320,16 @@ class VadSink(_SinkBase):
 class VoiceCall:
     """Una llamada activa: graba con VAD, procesa y reproduce."""
 
-    def __init__(self, vc, owner_id: int, loop, origin_channel,
-                 handle_fn=None, transcribe_fn=None, tts_fn=None):
+    def __init__(
+        self,
+        vc,
+        owner_id: int,
+        loop,
+        origin_channel,
+        handle_fn=None,
+        transcribe_fn=None,
+        tts_fn=None,
+    ):
         self.vc = vc
         self.owner_id = int(owner_id)
         self.loop = loop
@@ -297,8 +337,9 @@ class VoiceCall:
         self.handle_fn = handle_fn
         self.transcribe_fn = transcribe_fn
         self.tts_fn = tts_fn
-        self.sink = VadSink(owner_id, self._on_utterance_threadsafe,
-                            on_barge=self._on_barge_threadsafe)
+        self.sink = VadSink(
+            owner_id, self._on_utterance_threadsafe, on_barge=self._on_barge_threadsafe
+        )
         self.speaking = False
         self._busy = False
         self._music = False
@@ -314,7 +355,8 @@ class VoiceCall:
     def _on_barge_threadsafe(self):
         try:
             self.loop.call_soon_threadsafe(
-                lambda: asyncio.ensure_future(self._do_barge()))
+                lambda: asyncio.ensure_future(self._do_barge())
+            )
         except Exception as e:
             log.debug("barge schedule: %s", e)
 
@@ -334,8 +376,10 @@ class VoiceCall:
             try:
                 if self.vc.is_playing():
                     self.vc.stop()
-            except Exception:
-                pass
+            except Exception as _exc:
+                from errores import silenciado
+
+                silenciado(_exc, "integrations/voice_call.py.modulo")
             self.speaking = False
             self._busy = False
             self.sink.drop_until = time.monotonic() + 0.25
@@ -349,13 +393,17 @@ class VoiceCall:
         # en `assert self.sink.client` al primer paquete (sin audio jamás).
         try:
             self.sink.init(self.vc)
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "integrations/voice_call.py.modulo")
         try:
             if getattr(self.sink, "vc", None) is None:
                 self.sink.vc = self.vc
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "integrations/voice_call.py.modulo")
         self.vc.start_recording(self.sink, lambda *a: None)
         self.active = True
         log.info("Llamada: grabando al owner %s.", self.owner_id)
@@ -365,17 +413,23 @@ class VoiceCall:
         _vlog(event="call_stop")
         try:
             self.sink.flush()
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "integrations/voice_call.py.modulo")
         try:
             self.vc.stop_recording()
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "integrations/voice_call.py.modulo")
         try:
             if self.vc.is_playing():
                 self.vc.stop()
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "integrations/voice_call.py.modulo")
         try:
             await self.vc.disconnect(force=True)
         except Exception as e:
@@ -385,13 +439,15 @@ class VoiceCall:
     def _on_utterance_threadsafe(self, user_id: int, pcm: bytes):
         try:
             self.loop.call_soon_threadsafe(
-                lambda: asyncio.ensure_future(self._handle_utterance(pcm)))
+                lambda: asyncio.ensure_future(self._handle_utterance(pcm))
+            )
         except Exception as e:
             log.debug("utterance schedule: %s", e)
 
     def _is_wakeup(self, text: str) -> bool:
         try:
             from main import _WAKE_UP_RE
+
             return bool(_WAKE_UP_RE.search(text or ""))
         except Exception:
             return False
@@ -399,6 +455,7 @@ class VoiceCall:
     async def run_ritual_in_call(self):
         """Ritual Despertar hablado EN la llamada + constancia escrita + música."""
         from routines import wake_up
+
         loop = self.loop
         origin = self.origin
 
@@ -412,14 +469,17 @@ class VoiceCall:
                 try:
                     f2 = asyncio.run_coroutine_threadsafe(origin.send(line), loop)
                     f2.result(timeout=60)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    from errores import silenciado
 
-        await asyncio.to_thread(wake_up.run, lambda m: None, say_blocking,
-                                None, False)
+                    silenciado(_exc, "integrations/voice_call.py.modulo")
+
+        await asyncio.to_thread(wake_up.run, lambda m: None, say_blocking, None, False)
         try:
-            from config import Config
             import os as _os
+
+            from config import Config
+
             theme = str(getattr(Config, "AUDIO_THEME_PATH", "") or "")
             if theme and _os.path.exists(theme):
                 await self.play_file_low(theme, volume=0.35)
@@ -427,19 +487,32 @@ class VoiceCall:
             log.debug("ritual music: %s", e)
         try:
             from main import brain as _brain
-            _brain.emit({"type": "action_status", "label": "Protocolo matutino",
-                         "state": "done"})
-        except Exception:
-            pass
+
+            _brain.emit(
+                {
+                    "type": "action_status",
+                    "label": "Protocolo matutino",
+                    "state": "done",
+                }
+            )
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "integrations/voice_call.py.modulo")
 
     async def play_file_low(self, path: str, volume: float = 0.35) -> bool:
         """Música de fondo en la llamada (una vez, bajo). Se corta al hablarle."""
         try:
             from discord import FFmpegPCMAudio, PCMVolumeTransformer
+
             src = PCMVolumeTransformer(
-                FFmpegPCMAudio(path, executable=ffmpeg_exe(),
-                               options="-vn -ar 48000 -ac 2 -f s16le"),
-                volume=volume)
+                FFmpegPCMAudio(
+                    path,
+                    executable=ffmpeg_exe(),
+                    options="-vn -ar 48000 -ac 2 -f s16le",
+                ),
+                volume=volume,
+            )
         except Exception as e:
             log.debug("music src: %s", e)
             return False
@@ -458,8 +531,10 @@ class VoiceCall:
             try:
                 if self.vc.is_playing():
                     self.vc.stop()
-            except Exception:
-                pass
+            except Exception as _exc:
+                from errores import silenciado
+
+                silenciado(_exc, "integrations/voice_call.py.modulo")
             self._music = False
         if not self.active or self._busy or self.speaking:
             return
@@ -475,8 +550,7 @@ class VoiceCall:
                     _vlog(event="transcript", text=text[:200])
                 except Exception as e:
                     self.last_error = f"stt: {type(e).__name__}: {e}"[:200]
-                    _vlog(event="transcript_fail",
-                          err=f"{type(e).__name__}: {e}"[:200])
+                    _vlog(event="transcript_fail", err=f"{type(e).__name__}: {e}"[:200])
                     log.debug("voice stt: %s", e)
             text = (text or "").strip()
             if not text:
@@ -501,34 +575,36 @@ class VoiceCall:
             # Barómetro en llamada: <4s directo; si piensa, lo dice por voz
             # y cada 25s informa, hasta responder.
             try:
-                from main import VOICE_ACK as _V_ACK, PROGRESS_MSG as _PROG
+                from main import PROGRESS_MSG as _PROG
+                from main import VOICE_ACK as _V_ACK
             except Exception:
-                _V_ACK, _PROG = ("Voy a consultarlo, señor.",
-                                 "Sigo en proceso, señor.")
+                _V_ACK, _PROG = ("Voy a consultarlo, señor.", "Sigo en proceso, señor.")
             think = asyncio.create_task(self._think_and_talk(text))
             self._think_task = think
             try:
                 await asyncio.wait_for(asyncio.shield(think), timeout=4.0)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 await self.speak(_V_ACK)
                 try:
                     # Sonido de "estoy pensando": una vez, a los ~8s.
                     await asyncio.wait_for(asyncio.shield(think), timeout=4.0)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     await self.speak("Mmm…")
                 while True:
                     try:
                         await asyncio.wait_for(asyncio.shield(think), timeout=25.0)
                         break
-                    except asyncio.TimeoutError:
+                    except TimeoutError:
                         await self.speak(_PROG)
         finally:
             self._busy = False
             try:
                 if self._think_task is think:
                     self._think_task = None
-            except Exception:
-                pass
+            except Exception as _exc:
+                from errores import silenciado
+
+                silenciado(_exc, "integrations/voice_call.py.modulo")
 
     @staticmethod
     def _speakable(text: str, limit: int = 600) -> str:
@@ -552,19 +628,23 @@ class VoiceCall:
             except Exception as e:
                 self.last_error = f"brain: {type(e).__name__}: {e}"[:200]
                 log.debug("voice brain: %s", e)
-        reply = (reply or "").strip() or "Disculpe, señor, ahora mismo no alcanzo al cerebro."
+        reply = (
+            reply or ""
+        ).strip() or "Disculpe, señor, ahora mismo no alcanzo al cerebro."
         self.last_reply = reply[:200]
         _vlog(event="reply", text=reply[:200])
         # Texto al canal y voz EN PARALELO (no en serie). En llamada la voz
         # lleva forma corta (280 chars): el detalle completo va por texto.
-        await asyncio.gather(self._say_origin(reply),
-                             self._play_tts(self._speakable(reply, 280)))
+        await asyncio.gather(
+            self._say_origin(reply), self._play_tts(self._speakable(reply, 280))
+        )
         _vlog(event="spoken")
 
     async def _say_origin(self, text: str):
         try:
             if self.origin and text:
                 from integrations.discord_bridge import chunk_text
+
                 for part in chunk_text(text):
                     await self.origin.send(part)
         except Exception as e:
@@ -588,8 +668,11 @@ class VoiceCall:
         genera la siguiente (ahorra segundos en respuestas largas)."""
         if not self.tts_fn:
             return
-        sents = [s.strip() for s in re.split(r"(?<=[.!?])\s+",
-                                             (text or "").strip()) if s.strip()]
+        sents = [
+            s.strip()
+            for s in re.split(r"(?<=[.!?])\s+", (text or "").strip())
+            if s.strip()
+        ]
         if not sents:
             return
         try:
@@ -602,8 +685,11 @@ class VoiceCall:
         for s in sents[1:] + [None]:
             if _ep != self._play_epoch:
                 return  # barge-in: una interrupción manda; callo el resto
-            task = loop.run_in_executor(None, self.tts_fn, s[:1200]) \
-                if s is not None else None
+            task = (
+                loop.run_in_executor(None, self.tts_fn, s[:1200])
+                if s is not None
+                else None
+            )
             if nxt:
                 await self._play_ogg(nxt)
             nxt = None
@@ -615,11 +701,13 @@ class VoiceCall:
 
     async def _play_ogg(self, ogg: bytes) -> bool:
         import tempfile as _tf
+
         fd, tmp = _tf.mkstemp(suffix=".ogg", prefix="jarvis-tts-")
         try:
             with os.fdopen(fd, "wb") as f:
                 f.write(ogg)
             from discord import FFmpegOpusAudio
+
             src = FFmpegOpusAudio(tmp, executable=ffmpeg_exe())
             self.speaking = True
             self._speak_started = time.monotonic()
@@ -631,8 +719,10 @@ class VoiceCall:
                     log.debug("play after: %s", err)
                 try:
                     self.loop.call_soon_threadsafe(done.set)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    from errores import silenciado
+
+                    silenciado(_exc, "integrations/voice_call.py.modulo")
 
             self.vc.play(src, after=_after)
             _vlog(event="play_start", bytes=len(ogg))
@@ -647,13 +737,16 @@ class VoiceCall:
             self.sink.drop_until = time.monotonic() + ECHO_COOLDOWN_SEC
             try:
                 os.remove(tmp)
-            except Exception:
-                pass
+            except Exception as _exc:
+                from errores import silenciado
+
+                silenciado(_exc, "integrations/voice_call.py.modulo")
 
 
 def time_greeting() -> str:
     """Saludo según la hora local: días (6-12) / tardes (12-21) / noches."""
     import datetime
+
     h = datetime.datetime.now().hour
     if 6 <= h < 12:
         part = "Buenos días"

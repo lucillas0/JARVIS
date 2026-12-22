@@ -14,13 +14,13 @@ sin contaminar los demás.
 
     python brain/test_degradacion.py
 """
+
 from __future__ import annotations
 
 import json
 import os
 import subprocess
 import sys
-import tempfile
 import textwrap
 from pathlib import Path
 
@@ -44,10 +44,24 @@ def seccion(t: str) -> None:
 
 
 BASE_ENV = {
-    k: v for k, v in os.environ.items()
-    if not any(k.startswith(p) for p in (
-        "GROQ", "OPENAI", "GEMINI", "OPENROUTER", "DISCORD", "HA_", "HASS",
-        "MEM0", "ANTHROPIC", "DEEPSEEK", "XAI"))
+    k: v
+    for k, v in os.environ.items()
+    if not any(
+        k.startswith(p)
+        for p in (
+            "GROQ",
+            "OPENAI",
+            "GEMINI",
+            "OPENROUTER",
+            "DISCORD",
+            "HA_",
+            "HASS",
+            "MEM0",
+            "ANTHROPIC",
+            "DEEPSEEK",
+            "XAI",
+        )
+    )
 }
 
 SCRIPT = textwrap.dedent('''
@@ -79,8 +93,11 @@ SCRIPT = textwrap.dedent('''
         salida["router"] = bool(getattr(brain, "router", None))
         salida["proactivo"] = bool(getattr(brain, "proactive", None))
 
-        from fastapi.routing import APIRoute
-        salida["rutas"] = len([r for r in main.app.routes if isinstance(r, APIRoute)])
+        # FastAPI 0.143 ya no copia las rutas en app.routes (ver
+        # rutas_reales.py): se cuentan bajando dentro de los routers.
+        from rutas_reales import todas_las_rutas
+
+        salida["rutas"] = len(todas_las_rutas(main.app))
 
         # Y ahora de verdad: llamar a una ruta y ver que contesta.
         try:
@@ -117,8 +134,14 @@ def escenario(extra: dict, quitados=()) -> dict:
         env.pop(clave, None)
     env.update(extra)
     env["PYTHONPATH"] = str(BRAIN)
-    proc = subprocess.run([sys.executable, "-c", SCRIPT.format(brain=str(BRAIN))],
-                          env=env, capture_output=True, text=True, timeout=420)
+    proc = subprocess.run(
+        [sys.executable, "-c", SCRIPT.format(brain=str(BRAIN))],
+        env=env,
+        capture_output=True,
+        text=True,
+        timeout=420,
+        check=False,
+    )
     salida = proc.stdout or ""
     for linea in salida.splitlines():
         if linea.startswith("RESULT"):
@@ -129,11 +152,19 @@ def escenario(extra: dict, quitados=()) -> dict:
 # --------------------------------------------------------------------------- #
 def probar_todo_apagado() -> None:
     seccion("1. Sin ninguna clave de nada (lo peor que puede pasar)")
-    r = escenario({"GROQ_API_KEY": "", "DISCORD_BOT_TOKEN": "",
-                   "HA_TOKEN": "", "MEMORY_ENABLED": "0"})
+    r = escenario(
+        {
+            "GROQ_API_KEY": "",
+            "DISCORD_BOT_TOKEN": "",
+            "HA_TOKEN": "",
+            "MEMORY_ENABLED": "0",
+        }
+    )
     if "_fallo" in r or "_error" in r:
-        comprobar(False, f"el cerebro no arranca: "
-                         f"{r.get('_fallo') or r.get('_error', '')[:220]}")
+        comprobar(
+            False,
+            f"el cerebro no arranca: {r.get('_fallo') or r.get('_error', '')[:220]}",
+        )
         return
     comprobar(r.get("vive") is True, "el cerebro arranca sin ninguna clave")
     comprobar(r.get("riesgo") is True, "el motor de riesgos queda enganchado")
@@ -141,41 +172,65 @@ def probar_todo_apagado() -> None:
     comprobar(r.get("router") is True, "el router de modelos queda listo")
     comprobar(r.get("rutas", 0) > 20, f"monta sus {r.get('rutas')} rutas de API")
     api = r.get("api_status")
-    comprobar(isinstance(api, dict) and api.get("ok"),
-              f"y una ruta real responde ({api})")
+    comprobar(
+        isinstance(api, dict) and api.get("ok"), f"y una ruta real responde ({api})"
+    )
 
 
 def probar_uno_a_uno() -> None:
     seccion("2. Quitando una pieza cada vez")
     casos = (
-        ("sin Discord", {"GROQ_API_KEY": "gsk_prueba", "DISCORD_BOT_TOKEN": ""},
-         ("DISCORD_BOT_TOKEN",)),
-        ("sin Home Assistant", {"GROQ_API_KEY": "gsk_prueba", "HA_TOKEN": ""},
-         ("HA_TOKEN", "HASS_TOKEN")),
+        (
+            "sin Discord",
+            {"GROQ_API_KEY": "gsk_prueba", "DISCORD_BOT_TOKEN": ""},
+            ("DISCORD_BOT_TOKEN",),
+        ),
+        (
+            "sin Home Assistant",
+            {"GROQ_API_KEY": "gsk_prueba", "HA_TOKEN": ""},
+            ("HA_TOKEN", "HASS_TOKEN"),
+        ),
         ("sin Groq", {"GROQ_API_KEY": ""}, ("GROQ_API_KEY",)),
-        ("sin memoria persistente", {"GROQ_API_KEY": "gsk_prueba",
-                                     "MEMORY_ENABLED": "0"}, ("MEM0_URL",)),
+        (
+            "sin memoria persistente",
+            {"GROQ_API_KEY": "gsk_prueba", "MEMORY_ENABLED": "0"},
+            ("MEM0_URL",),
+        ),
     )
     for nombre, extra, quitados in casos:
         r = escenario(extra, quitados)
         if "_fallo" in r or "_error" in r:
-            comprobar(False, f"{nombre}: no arranca "
-                             f"({(r.get('_fallo') or r.get('_error'))[:200]})")
+            comprobar(
+                False,
+                f"{nombre}: no arranca ({(r.get('_fallo') or r.get('_error'))[:200]})",
+            )
             continue
-        ok = (r.get("vive") and r.get("riesgo") and r.get("herramientas")
-              and r.get("router"))
-        comprobar(bool(ok),
-                  f"{nombre}: JARVIS sigue en pie"
-                  + ("" if ok else f" (arranca={r.get('vive')}, "
-                                   f"riesgo={r.get('riesgo')}, "
-                                   f"tools={r.get('herramientas')}, "
-                                   f"router={r.get('router')})"))
+        ok = (
+            r.get("vive")
+            and r.get("riesgo")
+            and r.get("herramientas")
+            and r.get("router")
+        )
+        comprobar(
+            bool(ok),
+            f"{nombre}: JARVIS sigue en pie"
+            + (
+                ""
+                if ok
+                else f" (arranca={r.get('vive')}, "
+                f"riesgo={r.get('riesgo')}, "
+                f"tools={r.get('herramientas')}, "
+                f"router={r.get('router')})"
+            ),
+        )
 
 
 def probar_lo_que_falta_se_dice() -> None:
     seccion("3. Lo que falta, lo dice (no finge)")
-    r = escenario({"GROQ_API_KEY": "", "DISCORD_BOT_TOKEN": ""},
-                  ("GROQ_API_KEY", "DISCORD_BOT_TOKEN"))
+    r = escenario(
+        {"GROQ_API_KEY": "", "DISCORD_BOT_TOKEN": ""},
+        ("GROQ_API_KEY", "DISCORD_BOT_TOKEN"),
+    )
     if "_failo" in r or "_error" in r:
         comprobar(False, "no arranca")
         return
@@ -183,8 +238,9 @@ def probar_lo_que_falta_se_dice() -> None:
     comprobar(bool(subs), f"la salud detalla {len(subs)} subsistemas")
     caidos = [n for n, e in subs.items() if e in ("down", "degraded")]
     comprobar(bool(caidos), f"los que faltan, marcados como caidos: {caidos[:5]}")
-    comprobar(r.get("salud") is not None,
-              f"y el estado global lo refleja ({r.get('salud')})")
+    comprobar(
+        r.get("salud") is not None, f"y el estado global lo refleja ({r.get('salud')})"
+    )
 
 
 def main() -> int:

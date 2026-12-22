@@ -1,12 +1,48 @@
 """Configuración central del brain. Lee brain/.env, con valores por defecto."""
+
 import os
 from pathlib import Path
+
 from dotenv import load_dotenv
+
+# Para registrar los fallos que se tragan a proposito.
+from errores import silenciado
 
 BRAIN_DIR = Path(__file__).resolve().parent
 ROOT_DIR = BRAIN_DIR.parent
 ASSETS_DIR = ROOT_DIR / "assets"
 
+# Cifrado opcional de .env y keys.env.
+# La clave de cifrado se provee vía JARVIS_ENV_KEY (base64 de 32 bytes).
+# Si se pone, los ficheros .env / keys.env pueden estar cifrados con Fernet
+# y se descifran al cargar. Si no se pone, se leen en texto claro.
+_ENV_KEY = os.environ.get("JARVIS_ENV_KEY", "").strip()
+_FERNET = None
+if _ENV_KEY:
+    try:
+        from cryptography.fernet import Fernet
+
+        _FERNET = Fernet(_ENV_KEY.encode())
+    except Exception as _exc:
+        silenciado(_exc, "config.py.fernet_init")
+        _FERNET = None
+
+
+def _descifrar_si_es_necesario(contenido: bytes) -> bytes:
+    """Si el contenido empieza con el token de Fernet, lo descifra."""
+    if _FERNET is None:
+        return contenido
+    try:
+        return _FERNET.decrypt(contenido)
+    except Exception:
+        # No es un token Fernet valido: se asume texto claro.
+        return contenido
+
+
+_env_file = os.environ.get("JARVIS_ENV_FILE", "").strip()
+ENV_FILE = Path(_env_file) if _env_file else None
+if ENV_FILE is not None:
+    load_dotenv(ENV_FILE)
 load_dotenv(BRAIN_DIR / ".env")
 
 # Directorio de datos persistente (venv + db), fuera de la instalación.
@@ -17,6 +53,7 @@ try:
 except OSError:
     pass
 DATA_DIR = _DATA_DIR
+
 
 # Fuente única de verdad para las claves: keys.env manda sobre brain/.env, para
 # que el launcher y el brain nunca divergan (incidente del token Discord).
@@ -32,25 +69,32 @@ def _cargar_claves(ruta: Path) -> None:
     try:
         if not ruta.is_file():
             return
-        with open(ruta, "r", encoding="utf-8-sig") as _f:
-            for _line in _f:
-                _line = _line.strip()
-                if not _line or _line.startswith("#") or "=" not in _line:
-                    continue
-                _k, _, _v = _line.partition("=")
-                _k, _v = _k.strip(), _v.strip().strip('"')
-                if _k and _v:
-                    os.environ[_k] = _v
-    except Exception:
-        pass
+        raw = ruta.read_bytes()
+        texto = _descifrar_si_es_necesario(raw).decode("utf-8-sig")
+        for _line in texto.splitlines():
+            _line = _line.strip()
+            if not _line or _line.startswith("#") or "=" not in _line:
+                continue
+            _k, _, _v = _line.partition("=")
+            _k, _v = _k.strip(), _v.strip().strip('"')
+            if _k and _v:
+                os.environ[_k] = _v
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "config.py.modulo")
 
 
 _appd = os.environ.get("APPDATA", "")
-if _appd:
-    _cargar_claves(Path(_appd) / "JARVIS" / "keys.env")
-_cargar_claves(DATA_DIR / "keys.env")
-# Por si el volumen se montó en otra parte y alguien lo fio en brain/.
-_cargar_claves(BRAIN_DIR / "keys.env")
+KEYS_ENV_PATH = (Path(_appd) / "JARVIS" if _appd else DATA_DIR) / "keys.env"
+
+
+def _cargar_archivos_claves() -> None:
+    for ruta in dict.fromkeys((BRAIN_DIR / "keys.env", DATA_DIR / "keys.env", KEYS_ENV_PATH)):
+        _cargar_claves(ruta)
+
+
+_cargar_archivos_claves()
 
 
 def _get(key: str, default: str = "") -> str:
@@ -68,7 +112,10 @@ class Config:
     OPENROUTER_API_KEY = _get("OPENROUTER_API_KEY")
 
     # Integraciones
-    GOOGLE_CALENDAR_CREDENTIALS_PATH = _get("GOOGLE_CALENDAR_CREDENTIALS_PATH", str(BRAIN_DIR / "credentials" / "google_calendar.json"))
+    GOOGLE_CALENDAR_CREDENTIALS_PATH = _get(
+        "GOOGLE_CALENDAR_CREDENTIALS_PATH",
+        str(BRAIN_DIR / "credentials" / "google_calendar.json"),
+    )
     SPOTIFY_CLIENT_ID = _get("SPOTIFY_CLIENT_ID")
     SPOTIFY_CLIENT_SECRET = _get("SPOTIFY_CLIENT_SECRET")
     WEATHER_API_KEY = _get("WEATHER_API_KEY")
@@ -77,6 +124,19 @@ class Config:
     # Fallback local
     OLLAMA_HOST = _get("OLLAMA_HOST", "http://localhost:11434")
     FALLBACK_MODEL = _get("FALLBACK_MODEL", "llama3.2:1b")
+
+    # Embeddings de la memoria semántica. En Docker no hay Ollama: con
+    # GEMINI_API_KEY la memoria funciona sin instalar nada más.
+    #   auto   -> Gemini si hay clave; si no, Ollama; si no, léxico.
+    #   gemini / ollama / lexico -> forzar uno.
+    EMBED_BACKEND = _get("EMBED_BACKEND", "auto").lower()
+    GEMINI_EMBED_MODEL = _get("GEMINI_EMBED_MODEL", "gemini-embedding-001")
+    GEMINI_EMBED_DIM = int(_get("GEMINI_EMBED_DIM", "768") or 768)
+    OLLAMA_EMBED_MODEL = _get("OLLAMA_EMBED_MODEL", "nomic-embed-text")
+    OLLAMA_EMBED_DIM = int(_get("OLLAMA_EMBED_DIM", "768") or 768)
+    # Similitud mínima para que un recuerdo semántico entre en el contexto.
+    # Vacío = la calibración por motor (0,62 Gemini / 0,60 Ollama).
+    SEMANTIC_MIN_SCORE = _get("SEMANTIC_MIN_SCORE", "")
 
     # Riesgo / auditoría
     AUDIT_LOG_RETENTION_DAYS = int(_get("AUDIT_LOG_RETENTION_DAYS", "30"))
@@ -87,13 +147,33 @@ class Config:
 
     # Voz
     WAKE_WORD = _get("WAKE_WORD", "jarvis").lower()
-    STT_MODEL = _get("STT_MODEL", "whisper-large-v3-turbo")
+    STT_MODEL = _get("STT_MODEL", "whisper-large-v3")
+    TTS_BACKEND = _get("TTS_BACKEND", "auto").strip().lower()
     TTS_VOICE = _get("TTS_VOICE", "es_ES-davefx-medium")
-    TTS_SPEED = float(_get("TTS_SPEED", "1.12"))
+    TTS_SPEED = float(_get("TTS_SPEED", "1.05"))
     RECALL_ENABLED = True
-    CONVERSATION_SILENCE_SECONDS = float(_get("CONVERSATION_SILENCE_SECONDS", "2.5"))
+    CONVERSATION_SILENCE_SECONDS = float(_get("CONVERSATION_SILENCE_SECONDS", "0.75"))
     MIC_SAMPLE_RATE = int(_get("MIC_SAMPLE_RATE", "16000"))
     MIC_DEVICE = int(_get("MIC_DEVICE", "0") or 0)
+
+    # Cola autónoma: ejecutar acciones de bajo riesgo sin confirmación humana
+    # constante. Pon JARVIS_AQ_AUTO_BAJO_RIESGO=1 para activar.
+    AUTO_EJECUTAR_BAJO_RIESGO = _get(
+        "JARVIS_AQ_AUTO_BAJO_RIESGO", "0"
+    ).strip().lower() in ("1", "true", "si", "sí", "yes", "on")
+
+    # Aprobación automática de permisos de OpenCode (autonomía con correa).
+    # off = todo lo decide el señor; low/medium = se auto-aprueba hasta ese
+    # nivel de riesgo con decisión "once" (una sola vez, nunca "siempre").
+    # HIGH y CRITICAL siempre preguntan, diga lo que diga esta variable.
+    AUTO_APROBAR = _get("JARVIS_AUTO_APROBAR", "off").strip().lower()
+    # Tope de auto-aprobaciones por tarea: pasado esto, vuelve a preguntar
+    # aunque el riesgo sea bajo (una tarea no debería pedir 100 permisos).
+    AUTO_APROBAR_MAX = int(_get("JARVIS_AUTO_APROBAR_MAX", "10") or 10)
+    # Presupuesto de tiempo por tarea (minutos, 0 = sin límite). Pasado esto
+    # la tarea se para sola y se dice por qué: una autonomía sin techo no
+    # es autonomía, es una factura.
+    TAREA_MINUTOS_MAX = float(_get("JARVIS_TAREA_MINUTOS_MAX", "180") or 180)
 
     # Puente Discord (DM privado con el propietario)
     DISCORD_BOT_TOKEN = _get("DISCORD_BOT_TOKEN")
@@ -118,6 +198,32 @@ class Config:
     NEXTCLOUD_USER = _get("NEXTCLOUD_USER")
     NEXTCLOUD_PASSWORD = _get("NEXTCLOUD_PASSWORD")
 
+    # WordPress (REST API + contraseña de aplicación: sin plugin necesario.
+    # La contraseña se crea en el WP: Usuarios → Perfil → Contraseñas
+    # de aplicación.)
+    WORDPRESS_URL = _get("WORDPRESS_URL")
+    WORDPRESS_USER = _get("WORDPRESS_USER")
+    WORDPRESS_APP_PASSWORD = _get("WORDPRESS_APP_PASSWORD")
+
+    # SSH genérico: de JARVIS a cualquier equipo (JSON en una variable).
+    # Ejemplo: {"casa": {"host": "192.168.1.50", "port": 22,
+    #                      "user": "lucas", "password": "..."}}
+    # Con "key": "/data/ssh/id_casa" en vez de password si hay clave.
+    SSH_HOSTS = _get("SSH_HOSTS", "")
+    # Claves de host fijadas: {"casa": "ssh-ed25519 AAAA..."} (lo más
+    # seguro). Sin esto se usa el fichero de claves conocidas.
+    SSH_HOST_KEYS = _get("SSH_HOST_KEYS", "")
+    SSH_KNOWN_HOSTS = _get("SSH_KNOWN_HOSTS", "")
+    # SSH_ACEPTAR_HOST=1 acepta UNA vez la clave de un equipo nuevo.
+    SSH_ACEPTAR_HOST = _get("SSH_ACEPTAR_HOST", "0").strip().lower() in (
+        "1",
+        "true",
+        "si",
+        "sí",
+        "yes",
+        "on",
+    )
+
     # VirusTotal (análisis de ficheros/URLs)
     VIRUSTOTAL_API_KEY = _get("VIRUSTOTAL_API_KEY")
 
@@ -140,7 +246,13 @@ class Config:
     # Qdrant de siempre. La memoria nueva es una MAS, no un sustituto: si el
     # servicio se cae, no se rompe la conversacion.
     MEMORY_ENABLED = _get("MEMORY_ENABLED", "1").strip().lower() in (
-        "1", "true", "si", "sí", "yes", "on")
+        "1",
+        "true",
+        "si",
+        "sí",
+        "yes",
+        "on",
+    )
     MEM0_URL = _get("MEM0_URL", "http://mem0:8888").rstrip("/")
     # El servidor OSS acepta un X-API-Key por usuario. Si la instancia lleva
     # AUTH_DISABLED=true (que es lo recomendado en una red domestica) esta
@@ -160,11 +272,23 @@ class Config:
     # guarda lo que el analizador vea claro, y las peticiones explicitas se
     # ignorarian.
     MEMORY_RESPETA_PETICION = _get("MEMORY_RESPETA_PETICION", "1").strip().lower() in (
-        "1", "true", "si", "sí", "yes", "on")
+        "1",
+        "true",
+        "si",
+        "sí",
+        "yes",
+        "on",
+    )
     # Guardar solo lo que dura. Con esto a 0 se guarda cada conversacion, que
     # es justo lo que NO hay que hacer.
     MEMORY_SOLO_UTILES = _get("MEMORY_SOLO_UTILES", "1").strip().lower() in (
-        "1", "true", "si", "sí", "yes", "on")
+        "1",
+        "true",
+        "si",
+        "sí",
+        "yes",
+        "on",
+    )
 
     # Puertos
     BRAIN_HOST = _get("BRAIN_HOST", "127.0.0.1")
@@ -174,6 +298,15 @@ class Config:
     GROQ_MODEL_FAST = _get("GROQ_MODEL_FAST", "openai/gpt-oss-120b")
     GROQ_MODEL_LIGHT = _get("GROQ_MODEL_LIGHT", "openai/gpt-oss-20b")
     GROQ_MODEL_VISION = _get("GROQ_MODEL_VISION", "openai/gpt-oss-120b")
+    # Modelos de relevo cuando el principal agota su cupo (en orden).
+    GROQ_MODELOS_RESERVA = tuple(
+        m.strip()
+        for m in _get(
+            "GROQ_MODELOS_RESERVA",
+            "openai/gpt-oss-120b,qwen/qwen3.8-27b,openai/gpt-oss-20b",
+        ).split(",")
+        if m.strip()
+    )
     GEMINI_MODEL_HEAVY = _get("GEMINI_MODEL_HEAVY", "gemini-3.6-flash")
     OPENROUTER_MODEL = _get("OPENROUTER_MODEL", "openai/gpt-4o-mini")
     OPENROUTER_VISION_MODEL = _get("OPENROUTER_VISION_MODEL", "openai/gpt-4o-mini")
@@ -201,9 +334,21 @@ class Config:
     LLM_MAX_CONCURRENT = int(_get("LLM_MAX_CONCURRENT", "4"))
     # Streaming y herramientas se pueden apagar sin tocar codigo.
     LLM_STREAM_ENABLED = _get("LLM_STREAM_ENABLED", "1").strip().lower() in (
-        "1", "true", "si", "sí", "yes", "on")
+        "1",
+        "true",
+        "si",
+        "sí",
+        "yes",
+        "on",
+    )
     LLM_TOOLS_ENABLED = _get("LLM_TOOLS_ENABLED", "1").strip().lower() in (
-        "1", "true", "si", "sí", "yes", "on")
+        "1",
+        "true",
+        "si",
+        "sí",
+        "yes",
+        "on",
+    )
 
     # Cuantos caracteres de contexto (memoria, documentos, apuntes, misión,
     # estado) caben como mucho en una peticion. El prompt de sistema y el
@@ -214,12 +359,121 @@ class Config:
 
     DB_PATH = str(DATA_DIR / "jarvis.db")
     QDRANT_PATH = str(DATA_DIR / "qdrant")
-    AUDIO_THEME_PATH = _get("AUDIO_THEME_PATH", str(ASSETS_DIR / "audio" / "wake-up-theme.mp3"))
+    AUDIO_THEME_PATH = _get(
+        "AUDIO_THEME_PATH", str(ASSETS_DIR / "audio" / "wake-up-theme.mp3")
+    )
 
     @classmethod
     def has_any_key(cls) -> bool:
+        cls.recargar_claves()
         return bool(cls.GROQ_API_KEY or cls.GEMINI_API_KEY or cls.OPENROUTER_API_KEY)
 
     @classmethod
     def has_key(cls, provider: str) -> bool:
+        cls.recargar_claves()
         return bool(getattr(cls, f"{provider.upper()}_API_KEY", ""))
+
+    @classmethod
+    def recargar_claves(cls) -> None:
+        """Relee GROQ/GEMINI/OPENROUTER del entorno y de keys.env sin reiniciar.
+
+        Config se congelaba al importar: si la clave se ponia despues en
+        /setup o venia en keys.env tras el arranque, el panel seguia
+        diciendo "sin clave". Ahora el estado de proveedores la relee."""
+        try:
+            _cargar_archivos_claves()
+        except Exception as _exc:
+            silenciado(_exc, "config.py.recargar_claves")
+        for _k in ("GROQ_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"):
+            _v = (os.environ.get(_k, "") or "").strip()
+            if _v:
+                setattr(cls, _k, _v)
+
+
+# --------------------------------------------------------------------------- #
+# CLI para cifrado/descifrado de .env y keys.env (Problema #8 - .env en claro)
+# --------------------------------------------------------------------------- #
+def _generar_clave() -> str:
+    """Genera una nueva clave Fernet en base64."""
+    from cryptography.fernet import Fernet
+
+    return Fernet.generate_key().decode()
+
+
+def _cifrar_fichero(ruta: Path, clave_b64: str) -> None:
+    """Cifra un fichero .env o keys.env con Fernet."""
+    from cryptography.fernet import Fernet
+
+    fernet = Fernet(clave_b64.encode())
+    datos = ruta.read_bytes()
+    # Si ya empieza con el token de Fernet, ya esta cifrado: no tocamos.
+    if datos.startswith(b"gAAAA"):
+        print(f"Ya esta cifrado: {ruta}")
+        return
+    cifrado = fernet.encrypt(datos)
+    ruta.write_bytes(cifrado)
+    print(f"Cifrado: {ruta}")
+
+
+def _descifrar_fichero(ruta: Path, clave_b64: str) -> None:
+    """Descifra un fichero .env o keys.env con Fernet."""
+    from cryptography.fernet import Fernet
+
+    fernet = Fernet(clave_b64.encode())
+    datos = ruta.read_bytes()
+    if not datos.startswith(b"gAAAA"):
+        print(f"No esta cifrado: {ruta}")
+        return
+    descifrado = fernet.decrypt(datos)
+    ruta.write_bytes(descifrado)
+    print(f"Descifrado: {ruta}")
+
+
+def _listar_ficheros_env() -> list[Path]:
+    """Devuelve los ficheros .env / keys.env existentes."""
+    candidatos = [
+        BRAIN_DIR / ".env",
+        DATA_DIR / "keys.env",
+        BRAIN_DIR / "keys.env",
+    ]
+    return [p for p in candidatos if p.is_file()]
+
+
+def _cmd_encrypt(clave_b64: str) -> int:
+    for p in _listar_ficheros_env():
+        _cifrar_fichero(p, clave_b64)
+    return 0
+
+
+def _cmd_decrypt(clave_b64: str) -> int:
+    for p in _listar_ficheros_env():
+        _descifrar_fichero(p, clave_b64)
+    return 0
+
+
+if __name__ == "__main__":
+    import argparse
+
+    parser = argparse.ArgumentParser(
+        description="Utilidades de configuracion de JARVIS"
+    )
+    sub = parser.add_subparsers(dest="comando")
+
+    p_gen = sub.add_parser(
+        "generar-clave", help="Genera una clave Fernet para JARVIS_ENV_KEY"
+    )
+    p_enc = sub.add_parser("encrypt", help="Cifra .env y keys.env con la clave dada")
+    p_enc.add_argument("clave", help="Clave Fernet en base64")
+    p_dec = sub.add_parser("decrypt", help="Descifra .env y keys.env con la clave dada")
+    p_dec.add_argument("clave", help="Clave Fernet en base64")
+
+    args = parser.parse_args()
+
+    if args.comando == "generar-clave":
+        print(_generar_clave())
+    elif args.comando == "encrypt":
+        raise SystemExit(_cmd_encrypt(args.clave))
+    elif args.comando == "decrypt":
+        raise SystemExit(_cmd_decrypt(args.clave))
+    else:
+        parser.print_help()

@@ -1,0 +1,73 @@
+<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JARVIS · Elija versión</title><style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#070d16;color:#9ec8e0;font:15px/1.55 "Segoe UI",Arial,sans-serif;
+padding:36px 16px;min-height:100vh;display:flex;align-items:center;justify-content:center}
+.wrap{max-width:840px;width:100%}
+h1{color:#e8f2fb;letter-spacing:.28em;font-size:20px;font-weight:600;text-align:center}
+.sub{opacity:.7;text-align:center;margin:8px 0 30px;font-size:13px}
+.tarjetas{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.tarjeta{background:#0d1725;border:1px solid #1d3346;border-radius:14px;padding:22px;
+cursor:pointer;transition:border-color .18s,transform .18s,box-shadow .18s;text-align:left;color:inherit}
+.tarjeta:hover{border-color:#5da6cc;transform:translateY(-2px);box-shadow:0 12px 30px rgba(0,0,0,.4)}
+.tarjeta.sel{border-color:#5da6cc;box-shadow:0 0 0 3px rgba(93,166,204,.18)}
+.tarjeta h2{color:#e8f2fb;font-size:17px;margin-bottom:4px}
+.tarjeta .c{opacity:.6;font-size:12px;letter-spacing:.12em;margin-bottom:12px}
+.tarjeta ul{list-style:none;margin:0 0 16px}
+.tarjeta li{padding:5px 0 5px 18px;position:relative;font-size:13.5px}
+.tarjeta li:before{content:"·";position:absolute;left:6px;color:#5da6cc;font-weight:700}
+.recom{display:inline-block;background:#173a4d;color:#a8d4ea;font-size:10px;padding:2px 8px;
+border-radius:20px;letter-spacing:.1em;margin-left:8px;vertical-align:middle}
+.sig{text-align:center;margin-top:26px}
+button{background:#5da6cc;color:#04121c;border:0;border-radius:8px;padding:12px 30px;
+font:600 15px "Segoe UI",Arial;cursor:pointer}
+button:disabled{opacity:.4;cursor:default}
+#msg{margin-top:14px;font-size:13px;min-height:20px}
+.ok{color:#7fe0a0}.mal{color:#ff8a8a}
+@media(max-width:700px){.tarjetas{grid-template-columns:1fr}}
+</style></head><body><div class="wrap">
+<h1>J.A.R.V.I.S.</h1>
+<p class="sub">Elija cómo quiere instalarlo. Podrá cambiarlo después.</p>
+<div class="tarjetas">
+  <button class="tarjeta" id="lite">
+    <h2>Versión LITE</h2>
+    <div class="c">para servidores y Docker</div>
+    <ul>
+      <li>Solo el cerebro, sin ventana de escritorio</li>
+      <li>Todo se configura desde el navegador</li>
+      <li>Pizarra, chat y programas en la web</li>
+      <li>Los archivos y programas de ese equipo</li>
+    </ul>
+    <div class="recom">si es un servidor</div>
+  </button>
+  <button class="tarjeta" id="full">
+    <h2>Versión FULL<span class="recom">normal</span></h2>
+    <div class="c">instalación completa de escritorio</div>
+    <ul>
+      <li>Ventana de JARVIS y atajo Win+J</li>
+      <li>Pizarra sobre el escritorio, traslúcida</li>
+      <li>Voz, cámara y gestos con la mano</li>
+      <li>Acceso rápido en el menú Inicio</li>
+    </ul>
+  </button>
+</div>
+<div class="sig"><button id="ir" disabled>Continuar</button><div id="msg"></div></div>
+</div><script>
+let elegido=null;
+function elige(c){elegido=c;document.querySelectorAll('.tarjeta').forEach(t=>t.classList.remove('sel'));
+$('#'+c).classList.add('sel');$('#ir').disabled=false;}
+$('#lite').onclick=()=>elige('lite');
+$('#full').onclick=()=>elige('full');
+$('#ir').onclick=async()=>{
+  if(!elegido)return;
+  const r=await fetch('/api/mode',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({modo:elegido})});
+  const j=await r.json();
+  const m=$('#msg');
+  if(!j.ok){m.className='mal';m.textContent='No se pudo guardar: '+(j.reason||'');return;}
+  m.className='ok';
+  m.textContent='Modo '+(elegido==='lite'?'LITE':'FULL')+'. Abriendo la configuración…';
+  setTimeout(()=>{location.href='/setup';},700);
+};
+</script></body></html>

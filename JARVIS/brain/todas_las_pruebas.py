@@ -5,6 +5,7 @@
 Cada suite corre en su propio proceso: si una se rompe al principio, las otras
 siguen dando su resultado en vez de no decir nada.
 """
+
 from __future__ import annotations
 
 import os
@@ -35,9 +36,43 @@ SUITES = [
     ("Fallo de modelos", Path("test_fallo_modelos.py")),
     ("Auditor de claves", Path("test_auditor_claves.py")),
     ("Idea a Live", Path("test_idea_a_live.py")),
+    ("Agentes del notch", Path("test_agentes_chat.py")),
     ("Seguridad de proyectos", Path("test_seguridad_proyectos.py")),
     ("Atascamiento", Path("test_atascamiento.py")),
+    ("Auto-aprobación", Path("orchestrator") / "test_autoaprobar.py"),
     ("Proveedores de OpenCode", Path("test_proveedores_opencode.py")),
+    ("Veto de credenciales", Path("test_veto_credenciales.py")),
+    ("Importes", Path("test_imports.py")),
+    ("Comandos de Discord", Path("test_comandos_discord.py")),
+    ("Memoria semantica", Path("test_memoria_semantica.py")),
+    ("Busqueda web automatica", Path("test_busqueda_web.py")),
+    ("Inyeccion de prompt", Path("test_inyeccion_prompt.py")),
+    ("OpenCode CLI", Path("test_opencode_cli.py")),
+    ("Guardian del shell", Path("test_shell_guard.py")),
+    ("Controles del PC", Path("test_control_pc.py")),
+    ("Respuestas rápidas", Path("test_rapidas.py")),
+    ("El cerebro", Path("test_cerebro.py")),
+    ("Recuerdos vivos", Path("test_recuerdos_vivos.py")),
+    ("Niveles de herramientas", Path("test_niveles_herramientas.py")),
+    ("Límite de herramientas", Path("test_limite_herramientas.py")),
+    ("Home Assistant", Path("test_home_assistant.py")),
+    ("Límite HTTP", Path("test_limite_http.py")),
+    ("Rendimiento del panel", Path("test_rendimiento_panel.py")),
+    ("La clave del host (SSH)", Path("test_ssh_hostkey.py")),
+    ("Estados de carga", Path("test_carga_panel.py")),
+    ("Estructura del codigo", Path("test_estructura.py")),
+    ("Mem0 honesto", Path("test_mem0_honesto.py")),
+    ("Instalar: verbos", Path("test_instalar_verbos.py")),
+    ("Los nombres estan definidos", Path("test_nombres.py")),
+    ("El barrido del codigo", Path("test_barrido.py")),
+    ("La CI esta bien", Path("test_ci.py")),
+    ("Atajos rapidos", Path("test_atajos_rapidos.py")),
+    ("Agent Manager real", Path("test_agent_manager_real.py")),
+    ("Puente de Discord", Path("test_discord_puente.py")),
+    ("La jaula del agente", Path("test_jaula.py")),
+    ("Sistema visual", Path("test_sistema_visual.py")),
+    ("Cuota de proveedores", Path("test_cuota_proveedores.py")),
+    ("Complemento de Gmail", Path("test_gmail_conexion.py")),
     ("Contesta de verdad (escritorio)", Path("verificar_escritorio.py")),
 ]
 
@@ -62,8 +97,14 @@ def main() -> int:
         env["JARVIS_DATA_DIR"] = tempfile.mkdtemp(prefix=f"jarvis-{limpio}-")
         env["PYTHONPATH"] = str(BRAIN)
         inicio = time.time()
-        proc = subprocess.run([sys.executable, str(ruta)], env=env,
-                              capture_output=True, text=True, timeout=900)
+        proc = subprocess.run(
+            [sys.executable, str(ruta)],
+            env=env,
+            capture_output=True,
+            text=True,
+            timeout=900,
+            check=False,
+        )
         tardanza = time.time() - inicio
         salida = (proc.stdout or "") + (proc.stderr or "")
         resumen = ""

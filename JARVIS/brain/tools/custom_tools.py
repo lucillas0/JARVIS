@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Herramientas creadas por la autocorrecciÃ³n de JARVIS.
 
 Este fichero lo escribe OpenCode (vÃ­a selfheal) cuando detecta que falta
@@ -10,6 +9,7 @@ TambiÃ©n se edita a mano para aÃ±adir Plugins. Los Plugins van aquÃ­ en ve
 en tools/ porque asÃ­ no hay que tocar el nÃºcleo: se sueltan en este fichero y
 arrancan solos. Es la vÃ­a para ampliar JARVIS sin riesgo de romperlo.
 """
+
 import logging
 
 log = logging.getLogger("tools.custom")
@@ -43,8 +43,11 @@ def _agenda_handler(params: dict) -> dict:
     except Exception as e:
         return {"ok": False, "error": f"no pude cargar el calendario: {e}"[:160]}
     if not cal.available():
-        return {"ok": False, "error": "Calendar no estÃ¡ configurado. "
-                "Hace falta el credentials.json de Google y conectarlo en /config."}
+        return {
+            "ok": False,
+            "error": "Calendar no estÃ¡ configurado. "
+            "Hace falta el credentials.json de Google y conectarlo en /config.",
+        }
     try:
         dias = int(params.get("dias", 1) or 1)
     except (TypeError, ValueError):
@@ -78,29 +81,33 @@ def _correo_handler(params: dict) -> dict:
     return {"ok": True, "correos": correos, "total": len(correos)}
 
 
-CUSTOM_TOOLS.append({
-    "name": "agenda_de_hoy",
-    "risk_level": "low",
-    "requires_confirmation": False,
-    "parameters": {"limite": "int opcional, cuÃ¡ntos eventos (defecto 12)"},
-    "description": "Lo que hay hoy en el calendario del seÃ±or: hora, tÃ­tulo y "
-                   "dÃ³nde. Ãšsala SIEMPRE que pregunte quÃ© tiene hoy, la agenda, "
-                   "si estÃ¡ ocupado, o a quÃ© hora es algo. No contestes de memoria.",
-    "label": "Mirando la agenda",
-    "handler": _agenda_handler,
-})
+CUSTOM_TOOLS.append(
+    {
+        "name": "agenda_de_hoy",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"limite": "int opcional, cuÃ¡ntos eventos (defecto 12)"},
+        "description": "Lo que hay hoy en el calendario del seÃ±or: hora, tÃ­tulo y "
+        "dÃ³nde. Ãšsala SIEMPRE que pregunte quÃ© tiene hoy, la agenda, "
+        "si estÃ¡ ocupado, o a quÃ© hora es algo. No contestes de memoria.",
+        "label": "Mirando la agenda",
+        "handler": _agenda_handler,
+    }
+)
 
-CUSTOM_TOOLS.append({
-    "name": "correo_sin_leer",
-    "risk_level": "low",
-    "requires_confirmation": False,
-    "parameters": {"limite": "int opcional, cuÃ¡ntos correos (defecto 10)"},
-    "description": "Correos sin leer, con remitente y asunto. Ãšsala SIEMPRE "
-                   "que pregunte por el correo, por mensajes nuevos o si tiene "
-                   "algo pendiente. No contestes de memoria.",
-    "label": "Mirando el correo",
-    "handler": _correo_handler,
-})
+CUSTOM_TOOLS.append(
+    {
+        "name": "correo_sin_leer",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"limite": "int opcional, cuÃ¡ntos correos (defecto 10)"},
+        "description": "Correos sin leer, con remitente y asunto. Ãšsala SIEMPRE "
+        "que pregunte por el correo, por mensajes nuevos o si tiene "
+        "algo pendiente. No contestes de memoria.",
+        "label": "Mirando el correo",
+        "handler": _correo_handler,
+    }
+)
 
 
 # -*- coding: utf-8 -*-
@@ -171,15 +178,16 @@ def _conf() -> dict:
         "url": url,
         "user": (os.environ.get("DSM_NAS_USER") or "").strip(),
         "clave": os.environ.get("DSM_NAS_PASSWORD") or "",
-        "insecure": (os.environ.get("DSM_NAS_INSEGURO", "1").strip()
-                     not in ("0", "false", "no")),
+        "insecure": (
+            os.environ.get("DSM_NAS_INSEGURO", "1").strip() not in ("0", "false", "no")
+        ),
     }
 
 
 def _contexto() -> ssl.SSLContext | None:
     c = _conf()
     if not c["insecure"]:
-        return None                      # verificación normal
+        return None  # verificación normal
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
@@ -190,16 +198,21 @@ def _pedir(ruta: str, params: dict) -> dict:
     """Una llamada a la API. Devuelve {"ok":bool, "data":..., "error":...}."""
     c = _conf()
     if not c["url"]:
-        return {"ok": False, "error": "No hay NAS configurado. Pon DSM_NAS_URL "
-                                      "(http://IP:5000) y las credenciales."}
+        return {
+            "ok": False,
+            "error": "No hay NAS configurado. Pon DSM_NAS_URL "
+            "(http://IP:5000) y las credenciales.",
+        }
     # Cortacircuitos: si hace poco que el NAS no contestaba, se dice al momento.
     if _cortado():
-        return {"ok": False, "error": f"El NAS no responde ahora mismo ({_cortado()}). "
-                                      f"Vuelvo a intentarlo en un minuto."}
+        return {
+            "ok": False,
+            "error": f"El NAS no responde ahora mismo ({_cortado()}). "
+            f"Vuelvo a intentarlo en un minuto.",
+        }
     url = f"{c['url']}{ruta}?" + urllib.parse.urlencode(params)
     try:
-        with urllib.request.urlopen(url, timeout=_TIMEOUT,
-                                    context=_contexto()) as r:
+        with urllib.request.urlopen(url, timeout=_TIMEOUT, context=_contexto()) as r:
             crudo = r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         # Un 401/403 es el NAS contestando: el cortacircuitos no aplica.
@@ -213,8 +226,10 @@ def _pedir(ruta: str, params: dict) -> dict:
     except Exception:
         return {"ok": False, "error": "respuesta del NAS que no es JSON"}
     if not d.get("success"):
-        return {"ok": False, "error": (d.get("error") or {}).get("errors")
-                or f"error {d.get('error')}"}
+        return {
+            "ok": False,
+            "error": (d.get("error") or {}).get("errors") or f"error {d.get('error')}",
+        }
     return {"ok": True, "data": d.get("data")}
 
 
@@ -222,8 +237,10 @@ def _api(nombre: str) -> str:
     """La versión que dice el propio NAS, no una inventada."""
     if nombre in _CAPS:
         return _CAPS[nombre]
-    r = _pedir("/webapi/query.cgi", {"api": "SYNO.API.Info", "version": 1,
-                                     "method": "query", "query": "ALL"})
+    r = _pedir(
+        "/webapi/query.cgi",
+        {"api": "SYNO.API.Info", "version": 1, "method": "query", "query": "ALL"},
+    )
     if not r["ok"]:
         _CAPS[nombre] = "1"
         return "1"
@@ -241,24 +258,38 @@ def _sid() -> str:
     if not c["url"]:
         return ""
     if c["user"] and c["clave"]:
-        r = _pedir("/webapi/auth.cgi", {
-            "api": "SYNO.API.Auth", "version": _api("SYNO.API.Auth"),
-            "method": "login", "account": c["user"],
-            "passwd": c["clave"], "session": "FileStation", "format": "sid",
-        })
+        r = _pedir(
+            "/webapi/auth.cgi",
+            {
+                "api": "SYNO.API.Auth",
+                "version": _api("SYNO.API.Auth"),
+                "method": "login",
+                "account": c["user"],
+                "passwd": c["clave"],
+                "session": "FileStation",
+                "format": "sid",
+            },
+        )
     else:
         # Sin credenciales: sesión anónima. DSM la da si el usuario esInvitado
         # con permiso de lectura, que es el caso normal de un share.
-        r = _pedir("/webapi/auth.cgi", {
-            "api": "SYNO.API.Auth", "version": _api("SYNO.API.Auth"),
-            "method": "login", "account": "guest", "passwd": "",
-            "session": "FileStation", "format": "sid",
-        })
+        r = _pedir(
+            "/webapi/auth.cgi",
+            {
+                "api": "SYNO.API.Auth",
+                "version": _api("SYNO.API.Auth"),
+                "method": "login",
+                "account": "guest",
+                "passwd": "",
+                "session": "FileStation",
+                "format": "sid",
+            },
+        )
     if not r["ok"]:
         log.debug("login DSM: %s", r.get("error"))
         return ""
     _SID["valor"] = (r["data"] or {}).get("sid", "")
-    _SID["hasta"] = time.time() + 25 * 60      # un poco antes de caducar
+    _SID["hasta"] = time.time() + 25 * 60  # un poco antes de caducar
     return _SID["valor"]
 
 
@@ -287,11 +318,8 @@ ellas las herramientas lo dicen claro en vez de fingir que han preguntado.
 La API va por el puerto 5000 (http) o 5001 (https), NO por el 5001 de DSM web
 que es el 5001/5000 respectivamente; de ahí los dos valores de abajo.
 """
-import json
 import logging
-import os
 import ssl
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -339,15 +367,16 @@ def _conf() -> dict:
         "url": url,
         "user": (os.environ.get("DSM_NAS_USER") or "").strip(),
         "clave": os.environ.get("DSM_NAS_PASSWORD") or "",
-        "insecure": (os.environ.get("DSM_NAS_INSEGURO", "1").strip()
-                     not in ("0", "false", "no")),
+        "insecure": (
+            os.environ.get("DSM_NAS_INSEGURO", "1").strip() not in ("0", "false", "no")
+        ),
     }
 
 
 def _contexto() -> ssl.SSLContext | None:
     c = _conf()
     if not c["insecure"]:
-        return None                      # verificación normal
+        return None  # verificación normal
     ctx = ssl.create_default_context()
     ctx.check_hostname = False
     ctx.verify_mode = ssl.CERT_NONE
@@ -358,16 +387,21 @@ def _pedir(ruta: str, params: dict) -> dict:
     """Una llamada a la API. Devuelve {"ok":bool, "data":..., "error":...}."""
     c = _conf()
     if not c["url"]:
-        return {"ok": False, "error": "No hay NAS configurado. Pon DSM_NAS_URL "
-                                      "(http://IP:5000) y las credenciales."}
+        return {
+            "ok": False,
+            "error": "No hay NAS configurado. Pon DSM_NAS_URL "
+            "(http://IP:5000) y las credenciales.",
+        }
     # Cortacircuitos: si hace poco que el NAS no contestaba, se dice al momento.
     if _cortado():
-        return {"ok": False, "error": f"El NAS no responde ahora mismo ({_cortado()}). "
-                                      f"Vuelvo a intentarlo en un minuto."}
+        return {
+            "ok": False,
+            "error": f"El NAS no responde ahora mismo ({_cortado()}). "
+            f"Vuelvo a intentarlo en un minuto.",
+        }
     url = f"{c['url']}{ruta}?" + urllib.parse.urlencode(params)
     try:
-        with urllib.request.urlopen(url, timeout=_TIMEOUT,
-                                    context=_contexto()) as r:
+        with urllib.request.urlopen(url, timeout=_TIMEOUT, context=_contexto()) as r:
             crudo = r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         # Un 401/403 es el NAS contestando: el cortacircuitos no aplica.
@@ -381,8 +415,10 @@ def _pedir(ruta: str, params: dict) -> dict:
     except Exception:
         return {"ok": False, "error": "respuesta del NAS que no es JSON"}
     if not d.get("success"):
-        return {"ok": False, "error": (d.get("error") or {}).get("errors")
-                or f"error {d.get('error')}"}
+        return {
+            "ok": False,
+            "error": (d.get("error") or {}).get("errors") or f"error {d.get('error')}",
+        }
     return {"ok": True, "data": d.get("data")}
 
 
@@ -390,8 +426,10 @@ def _api(nombre: str) -> str:
     """La versión que dice el propio NAS, no una inventada."""
     if nombre in _CAPS:
         return _CAPS[nombre]
-    r = _pedir("/webapi/query.cgi", {"api": "SYNO.API.Info", "version": 1,
-                                     "method": "query", "query": "ALL"})
+    r = _pedir(
+        "/webapi/query.cgi",
+        {"api": "SYNO.API.Info", "version": 1, "method": "query", "query": "ALL"},
+    )
     if not r["ok"]:
         _CAPS[nombre] = "1"
         return "1"
@@ -409,24 +447,38 @@ def _sid() -> str:
     if not c["url"]:
         return ""
     if c["user"] and c["clave"]:
-        r = _pedir("/webapi/auth.cgi", {
-            "api": "SYNO.API.Auth", "version": _api("SYNO.API.Auth"),
-            "method": "login", "account": c["user"],
-            "passwd": c["clave"], "session": "FileStation", "format": "sid",
-        })
+        r = _pedir(
+            "/webapi/auth.cgi",
+            {
+                "api": "SYNO.API.Auth",
+                "version": _api("SYNO.API.Auth"),
+                "method": "login",
+                "account": c["user"],
+                "passwd": c["clave"],
+                "session": "FileStation",
+                "format": "sid",
+            },
+        )
     else:
         # Sin credenciales: sesión anónima. DSM la da si el usuario esInvitado
         # con permiso de lectura, que es el caso normal de un share.
-        r = _pedir("/webapi/auth.cgi", {
-            "api": "SYNO.API.Auth", "version": _api("SYNO.API.Auth"),
-            "method": "login", "account": "guest", "passwd": "",
-            "session": "FileStation", "format": "sid",
-        })
+        r = _pedir(
+            "/webapi/auth.cgi",
+            {
+                "api": "SYNO.API.Auth",
+                "version": _api("SYNO.API.Auth"),
+                "method": "login",
+                "account": "guest",
+                "passwd": "",
+                "session": "FileStation",
+                "format": "sid",
+            },
+        )
     if not r["ok"]:
         log.debug("login DSM: %s", r.get("error"))
         return ""
     _SID["valor"] = (r["data"] or {}).get("sid", "")
-    _SID["hasta"] = time.time() + 25 * 60      # un poco antes de caducar
+    _SID["hasta"] = time.time() + 25 * 60  # un poco antes de caducar
     return _SID["valor"]
 
 
@@ -456,15 +508,17 @@ def _nas_espacio_handler(params: dict) -> dict:
             continue
         usado = max(0, total - libre)
         pct = (usado / total * 100) if total else 0
-        vols.append({
-            "volumen": v.get("volume") or v.get("volume_id"),
-            "tipo": v.get("volume_type"),
-            "estado": v.get("status"),
-            "total_gb": round(total / 1e9, 1),
-            "libre_gb": round(libre / 1e9, 1),
-            "usado_pct": round(pct, 1),
-            "aviso": "LLENO" if pct >= 90 else ("ajustado" if pct >= 75 else ""),
-        })
+        vols.append(
+            {
+                "volumen": v.get("volume") or v.get("volume_id"),
+                "tipo": v.get("volume_type"),
+                "estado": v.get("status"),
+                "total_gb": round(total / 1e9, 1),
+                "libre_gb": round(libre / 1e9, 1),
+                "usado_pct": round(pct, 1),
+                "aviso": "LLENO" if pct >= 90 else ("ajustado" if pct >= 75 else ""),
+            }
+        )
     vols.sort(key=lambda x: x["volumen"] or "")
     return {"ok": True, "volumenes": vols, "total": len(vols)}
 
@@ -496,23 +550,33 @@ def _nas_salud_handler(params: dict) -> dict:
         try:
             tot = float(m.get("total", 0) or 0)
             used = float(m.get("used", 0) or 0)
-            mem = {"ram_total_gb": round(tot / 1e9, 1),
-                   "ram_usada_gb": round(used / 1e9, 1),
-                   "ram_usada_pct": round(used / tot * 100, 1) if tot else 0}
-        except Exception:
-            pass
+            mem = {
+                "ram_total_gb": round(tot / 1e9, 1),
+                "ram_usada_gb": round(used / 1e9, 1),
+                "ram_usada_pct": round(used / tot * 100, 1) if tot else 0,
+            }
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "tools/custom_tools.py.modulo")
     temp = ""
     try:
-        t = _llamar("SYNO.Core.System", "temperature",
-                    _api("SYNO.Core.System"))
+        t = _llamar("SYNO.Core.System", "temperature", _api("SYNO.Core.System"))
         if t["ok"]:
             temp = str(((t["data"] or {}).get("temperature") or {}).get("celsius", ""))
-    except Exception:
-        pass
-    return {"ok": True, "modelo": d.get("model"),
-            "hostname": d.get("hostname"),
-            "uptime_seg": d.get("uptime"),
-            "temperatura_c": temp, **cpu, **mem}
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "tools/custom_tools.py.modulo")
+    return {
+        "ok": True,
+        "modelo": d.get("model"),
+        "hostname": d.get("hostname"),
+        "uptime_seg": d.get("uptime"),
+        "temperatura_c": temp,
+        **cpu,
+        **mem,
+    }
 
 
 def _nas_contenedores_handler(params: dict) -> dict:
@@ -523,21 +587,31 @@ def _nas_contenedores_handler(params: dict) -> dict:
     conts = []
     for c in (r["data"] or {}).get("containers", []):
         est = c.get("status")
-        conts.append({
-            "nombre": c.get("name"),
-            "imagen": c.get("image"),
-            "estado": est,
-            "corriendo": (est or "").lower() in ("running", "started"),
-        })
-    return {"ok": True, "contenedores": conts, "total": len(conts),
-            "corriendo": sum(1 for c in conts if c["corriendo"])}
+        conts.append(
+            {
+                "nombre": c.get("name"),
+                "imagen": c.get("image"),
+                "estado": est,
+                "corriendo": (est or "").lower() in ("running", "started"),
+            }
+        )
+    return {
+        "ok": True,
+        "contenedores": conts,
+        "total": len(conts),
+        "corriendo": sum(1 for c in conts if c["corriendo"]),
+    }
 
 
 def _nas_logs_handler(params: dict) -> dict:
     """Las últimas líneas del registro del NAS."""
     n = max(10, min(int(params.get("lineas", 60) or 60), 500))
-    r = _llamar("SYNO.Core.System", "log", _api("SYNO.Core.System"),
-                {"mode": "fetch", "limit": n, "start": 0})
+    r = _llamar(
+        "SYNO.Core.System",
+        "log",
+        _api("SYNO.Core.System"),
+        {"mode": "fetch", "limit": n, "start": 0},
+    )
     if not r["ok"]:
         return {"ok": False, "error": r["error"]}
     lineas = []
@@ -551,52 +625,60 @@ def _nas_logs_handler(params: dict) -> dict:
     return {"ok": True, "lineas": lineas, "total": len(lineas)}
 
 
-CUSTOM_TOOLS.append({
-    "name": "nas_espacio",
-    "risk_level": "low",
-    "requires_confirmation": False,
-    "parameters": {},
-    "description": "Cuánto disco queda en el NAS, por volumen, con un aviso si "
-                   "alguno está lleno. Úsala SIEMPRE que pregunte por el "
-                   "espacio, el disco, si hay que borrar algo o por qué va lento.",
-    "label": "Mirando el espacio del NAS",
-    "handler": _nas_espacio_handler,
-})
+CUSTOM_TOOLS.append(
+    {
+        "name": "nas_espacio",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Cuánto disco queda en el NAS, por volumen, con un aviso si "
+        "alguno está lleno. Úsala SIEMPRE que pregunte por el "
+        "espacio, el disco, si hay que borrar algo o por qué va lento.",
+        "label": "Mirando el espacio del NAS",
+        "handler": _nas_espacio_handler,
+    }
+)
 
-CUSTOM_TOOLS.append({
-    "name": "nas_salud",
-    "risk_level": "low",
-    "requires_confirmation": False,
-    "parameters": {},
-    "description": "Estado del NAS: CPU, RAM, temperatura, modelo y cuánto "
-                   "tiempo lleva encendido. Úsala cuando pregunte si el NAS "
-                   "está bien, va lento o se calienta.",
-    "label": "Mirando el NAS",
-    "handler": _nas_salud_handler,
-})
+CUSTOM_TOOLS.append(
+    {
+        "name": "nas_salud",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Estado del NAS: CPU, RAM, temperatura, modelo y cuánto "
+        "tiempo lleva encendido. Úsala cuando pregunte si el NAS "
+        "está bien, va lento o se calienta.",
+        "label": "Mirando el NAS",
+        "handler": _nas_salud_handler,
+    }
+)
 
-CUSTOM_TOOLS.append({
-    "name": "nas_contenedores",
-    "risk_level": "low",
-    "requires_confirmation": False,
-    "parameters": {},
-    "description": "Qué contenedores hay en el Container Manager del NAS, con su "
-                   "estado y si están corriendo. Úsala siempre que pregunte por "
-                   "los contenedores, Docker o los servicios del NAS.",
-    "label": "Mirando los contenedores",
-    "handler": _nas_contenedores_handler,
-})
+CUSTOM_TOOLS.append(
+    {
+        "name": "nas_contenedores",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Qué contenedores hay en el Container Manager del NAS, con su "
+        "estado y si están corriendo. Úsala siempre que pregunte por "
+        "los contenedores, Docker o los servicios del NAS.",
+        "label": "Mirando los contenedores",
+        "handler": _nas_contenedores_handler,
+    }
+)
 
-CUSTOM_TOOLS.append({
-    "name": "nas_registro",
-    "risk_level": "low",
-    "requires_confirmation": False,
-    "parameters": {"lineas": "int opcional, cuántas (defecto 60)"},
-    "description": "Últimas líneas del registro del NAS. Úsala si preguntan por "
-                   "un error del NAS, un fallo de un servicio o del registro.",
-    "label": "Leyendo el registro del NAS",
-    "handler": _nas_logs_handler,
-})
+CUSTOM_TOOLS.append(
+    {
+        "name": "nas_registro",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"lineas": "int opcional, cuántas (defecto 60)"},
+        "description": "Últimas líneas del registro del NAS. Úsala si preguntan por "
+        "un error del NAS, un fallo de un servicio o del registro.",
+        "label": "Leyendo el registro del NAS",
+        "handler": _nas_logs_handler,
+    }
+)
 
 
 # -*- coding: utf-8 -*-
@@ -619,11 +701,8 @@ CÃ³mo se conecta:
 El token da control de toda la casa: trÃ¡talo como una contraseÃ±a y no lo
 subas a ningÃºn sitio. Por eso se lee del entorno y no estÃ¡ en este fichero.
 """
-import json
 import logging
-import os
 import ssl
-import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -646,8 +725,7 @@ _DELICADOS = {"lock", "cover", "valve", "garage"}
 def _conf() -> dict:
     url = (os.environ.get("HA_URL") or "").strip().rstrip("/")
     tok = (os.environ.get("HA_TOKEN") or "").strip()
-    inseguro = (os.environ.get("HA_INSEGURO", "0").strip()
-                not in ("0", "false", "no"))
+    inseguro = os.environ.get("HA_INSEGURO", "0").strip() not in ("0", "false", "no")
     return {"url": url, "token": tok, "inseguro": inseguro}
 
 
@@ -665,33 +743,44 @@ def _api(ruta: str, datos: dict | None = None) -> dict:
     """Llamada a la API de Home Assistant."""
     c = _conf()
     if not c["url"] or not c["token"]:
-        return {"ok": False, "error": "Home Assistant no estÃ¡ configurado. "
-                "Pon HA_URL y HA_TOKEN en el .env."}
+        return {
+            "ok": False,
+            "error": "Home Assistant no estÃ¡ configurado. "
+            "Pon HA_URL y HA_TOKEN en el .env.",
+        }
     if time.time() < _CORTADO["hasta"]:
-        return {"ok": False, "error": f"Home Assistant no responde ahora mismo "
-                f"({_CORTADO['motivo']}). Vuelvo a intentarlo en un minuto."}
+        return {
+            "ok": False,
+            "error": f"Home Assistant no responde ahora mismo "
+            f"({_CORTADO['motivo']}). Vuelvo a intentarlo en un minuto.",
+        }
     url = f"{c['url']}/api{ruta}"
     cuerpo = None
     cabeceras = {"Authorization": f"Bearer {c['token']}"}
     if datos is not None:
         cuerpo = json.dumps(datos).encode("utf-8")
         cabeceras["Content-Type"] = "application/json"
-    req = urllib.request.Request(url, data=cuerpo, headers=cabeceras,
-                                 method="POST" if cuerpo else "GET")
+    req = urllib.request.Request(
+        url, data=cuerpo, headers=cabeceras, method="POST" if cuerpo else "GET"
+    )
     try:
-        with urllib.request.urlopen(req, timeout=_TIMEOUT,
-                                    context=_contexto()) as r:
+        with urllib.request.urlopen(req, timeout=_TIMEOUT, context=_contexto()) as r:
             crudo = r.read().decode("utf-8", "replace")
     except urllib.error.HTTPError as e:
         if e.code in (401, 403):
-            return {"ok": False, "error": "el token no vale o ha caducado. "
-                    "Genera otro en el perfil de Home Assistant."}
+            return {
+                "ok": False,
+                "error": "el token no vale o ha caducado. "
+                "Genera otro en el perfil de Home Assistant.",
+            }
         return {"ok": False, "error": f"Home Assistant respondiÃ³ {e.code}"}
     except Exception as e:
         _CORTADO["hasta"] = time.time() + _COOLDOWN
         _CORTADO["motivo"] = str(e)[:60]
-        return {"ok": False, "error": f"no se pudo contactar con Home Assistant: "
-                f"{e}"[:130]}
+        return {
+            "ok": False,
+            "error": f"no se pudo contactar con Home Assistant: {e}"[:130],
+        }
     _CORTADO["hasta"] = 0.0
     try:
         return {"ok": True, "data": json.loads(crudo)}
@@ -747,8 +836,9 @@ def _bonito(e: dict) -> str:
 
 
 def _sin_acentos(s: str) -> str:
-    return "".join(c for c in s.lower()
-                   if c not in "Ã¡Ã Ã¤Ã¢Ã©Ã¨Ã«ÃªÃ­Ã¬Ã¯Ã®Ã³Ã²Ã¶Ã´ÃºÃ¹Ã¼Ã»Ã±Ã§")
+    return "".join(
+        c for c in s.lower() if c not in "Ã¡Ã Ã¤Ã¢Ã©Ã¨Ã«ÃªÃ­Ã¬Ã¯Ã®Ã³Ã²Ã¶Ã´ÃºÃ¹Ã¼Ã»Ã±Ã§"
+    )
 
 
 # Palabras que dice una persona y el dominio al que se parecen. NO son un
@@ -760,13 +850,28 @@ def _sin_acentos(s: str) -> str:
 # el termostato de al lado. Pero si con el empujÃ³n no sale nada, se busca sin
 # empujÃ³n, que es mejor que decir que no existe.
 PALABRA_A_DOMINIO = {
-    "luz": "light", "lampara": "light", "bombilla": "light",
-    "enchufe": "switch", "interruptor": "switch", "boton": "switch",
-    "persiana": "cover", "cortina": "cover", "toldo": "cover", "porton": "cover",
-    "termostato": "climate", "clima": "climate", "calefaccion": "climate",
-    "aire": "climate", "radiador": "climate", "calentador": "climate",
-    "cerradura": "lock", "candado": "lock", "puerta": "lock",
-    "altavoz": "media_player", "radio": "media_player", "television": "media_player",
+    "luz": "light",
+    "lampara": "light",
+    "bombilla": "light",
+    "enchufe": "switch",
+    "interruptor": "switch",
+    "boton": "switch",
+    "persiana": "cover",
+    "cortina": "cover",
+    "toldo": "cover",
+    "porton": "cover",
+    "termostato": "climate",
+    "clima": "climate",
+    "calefaccion": "climate",
+    "aire": "climate",
+    "radiador": "climate",
+    "calentador": "climate",
+    "cerradura": "lock",
+    "candado": "lock",
+    "puerta": "lock",
+    "altavoz": "media_player",
+    "radio": "media_player",
+    "television": "media_player",
 }
 
 
@@ -779,8 +884,9 @@ def _dominio_de(consulta: str) -> str:
     return ""
 
 
-def _buscar(consulta: str, dominio: str = "", limite: int = 12,
-            _ya_sin_sugerencia: bool = False) -> list:
+def _buscar(
+    consulta: str, dominio: str = "", limite: int = 12, _ya_sin_sugerencia: bool = False
+) -> list:
     """Encuentra entidades por nombre, sin exigir el entity_id exacto.
 
     El modelo dice Â«la luz del salÃ³nÂ», no Â«light.salon_lampÂ». Si se le exigiera
@@ -800,41 +906,41 @@ def _buscar(consulta: str, dominio: str = "", limite: int = 12,
     # _buscar con la misma consulta, que volatile a sugerir lo mismo otra vez
     # y se llamaba a sÃ­ misma hasta reventar la pila. Pasaba con Â«calentadorÂ»,
     # que sugiere climate, y el calentador de la casa es un switch.
-    sugerido = ("" if (dominio or _ya_sin_sugerencia)
-                else _dominio_de(consulta))
+    sugerido = "" if (dominio or _ya_sin_sugerencia) else _dominio_de(consulta)
     if not q and not dominio and not sugerido:
         return est[:limite]
 
     def puntua(e: dict) -> int:
         eid = e.get("entity_id", "").lower()
         dom = eid.split(".")[0]
-        nombre = ((e.get("attributes") or {}).get("friendly_name")
-                  or "").lower()
+        nombre = ((e.get("attributes") or {}).get("friendly_name") or "").lower()
         base = -1
         if dominio:
             if dom != dominio.lower():
                 return -1
             base = 1
         elif sugerido and dom == sugerido:
-            base = 0          # el tipo que insinÃºa la palabra: delante
+            base = 0  # el tipo que insinÃºa la palabra: delante
         if not q:
             return base * 10
         if nombre == q or eid == q:
-            return 100 + base                 # coincidencia exacta
+            return 100 + base  # coincidencia exacta
         if q in nombre:
-            return 60 - len(nombre) / 100 + base   # cuanto mÃ¡s corto, mejor
+            return 60 - len(nombre) / 100 + base  # cuanto mÃ¡s corto, mejor
         if q in eid:
             return 40 + base
         # A veces el modelo da la palabra suelta ("salÃ³n" por "salon").
         for parte in _sin_acentos(q).split():
-            if len(parte) > 2 and (parte in _sin_acentos(nombre)
-                                   or parte in _sin_acentos(eid)):
+            if len(parte) > 2 and (
+                parte in _sin_acentos(nombre) or parte in _sin_acentos(eid)
+            ):
                 return 20 + base
         return -1
 
     conp = [(puntua(e), e) for e in est]
     conp = [(p, e) for p, e in conp if p >= 0]
     conp.sort(key=lambda x: -x[0])
+
     # "Priorizar" no basta con subir la puntuacion: la persiana del salon
     # seguia saliendo al lado de las luces, solo que por debajo. Si la palabra
     # insinua un tipo y hay algo de ese tipo, se queda solo con ese tipo. Si no
@@ -850,8 +956,9 @@ def _buscar(consulta: str, dominio: str = "", limite: int = 12,
         return (fuertes or [e for _, e in pares])[:limite]
 
     if not dominio and sugerido:
-        del_sugerido = [(p, e) for p, e in conp
-                        if e.get("entity_id", "").startswith(sugerido + ".")]
+        del_sugerido = [
+            (p, e) for p, e in conp if e.get("entity_id", "").startswith(sugerido + ".")
+        ]
         if del_sugerido:
             return descartar_flojas(del_sugerido)
         return _buscar(consulta, "", limite, _ya_sin_sugerencia=True)
@@ -863,19 +970,27 @@ def _buscar(consulta: str, dominio: str = "", limite: int = 12,
 # ======================================================================
 def _domotica_ver_handler(params: dict) -> dict:
     """CÃ³mo estÃ¡ algo."""
-    ent = _buscar(params.get("que", "") or params.get("nombre", ""),
-                  params.get("dominio", "") or "")
+    ent = _buscar(
+        params.get("que", "") or params.get("nombre", ""),
+        params.get("dominio", "") or "",
+    )
     if not ent:
         # Igual que en domotica_accion: primero se mira si el problema es que
         # no hay casa configurada, y si no, que no existe ese aparato.
         fallo = _error_de_la_casa()
         if fallo:
             return {"ok": False, "error": fallo}
-        return {"ok": False, "error":
-                "No encuentro eso en casa. Diga el nombre tal como lo ve en "
-                "la app, o el tipo (luz, enchufe, sensor...)."}
-    return {"ok": True, "encontrado": [_bonito(e) for e in ent],
-            "total": len(ent), "ids": [e["entity_id"] for e in ent[:6]]}
+        return {
+            "ok": False,
+            "error": "No encuentro eso en casa. Diga el nombre tal como lo ve en "
+            "la app, o el tipo (luz, enchufe, sensor...).",
+        }
+    return {
+        "ok": True,
+        "encontrado": [_bonito(e) for e in ent],
+        "total": len(ent),
+        "ids": [e["entity_id"] for e in ent[:6]],
+    }
 
 
 def _domotica_lista_handler(params: dict) -> dict:
@@ -883,19 +998,33 @@ def _domotica_lista_handler(params: dict) -> dict:
     dom = (params.get("dominio", "") or "").strip().lower()
     est = _estados()
     if not est:
-        return {"ok": False, "error": "Home Assistant no contesta. Â¿EstÃ¡ "
-                "arrancado y el token es vÃ¡lido?"}
+        return {
+            "ok": False,
+            "error": "Home Assistant no contesta. Â¿EstÃ¡ "
+            "arrancado y el token es vÃ¡lido?",
+        }
     if not dom:
         dominios: dict = {}
         for e in est:
             d = e.get("entity_id", "").split(".")[0] or "?"
             dominios[d] = dominios.get(d, 0) + 1
-        return {"ok": True, "total": len(est),
-                "dominios": sorted(dominios.items(), key=lambda x: -x[1])[:18]}
-    sel = [e for e in est if e.get("entity_id", "").startswith(dom + ".")
-           and e.get("state") not in ("unavailable",)]
-    return {"ok": True, "dominio": dom, "total": len(sel),
-            "entidades": [_bonito(e) for e in sel[:30]]}
+        return {
+            "ok": True,
+            "total": len(est),
+            "dominios": sorted(dominios.items(), key=lambda x: -x[1])[:18],
+        }
+    sel = [
+        e
+        for e in est
+        if e.get("entity_id", "").startswith(dom + ".")
+        and e.get("state") not in ("unavailable",)
+    ]
+    return {
+        "ok": True,
+        "dominio": dom,
+        "total": len(sel),
+        "entidades": [_bonito(e) for e in sel[:30]],
+    }
 
 
 def _domotica_accion_handler(params: dict) -> dict:
@@ -913,27 +1042,48 @@ def _domotica_accion_handler(params: dict) -> dict:
         fallo = _error_de_la_casa()
         if fallo:
             return {"ok": False, "error": fallo}
-        return {"ok": False, "error":
-                "No encuentro eso en casa. Diga el nombre tal como lo ve en "
-                "la app, o el tipo (luz, enchufe, persiana, termostato...)."}
+        return {
+            "ok": False,
+            "error": "No encuentro eso en casa. Diga el nombre tal como lo ve en "
+            "la app, o el tipo (luz, enchufe, persiana, termostato...).",
+        }
     if len(cands) > 1 and not params.get("entity_id"):
-        return {"ok": False, "error":
-                f"Eso son {len(cands)} cosas: "
-                + ", ".join(_bonito(e) for e in cands[:6])
-                + ". Diga cuÃ¡l.", "candidatos": [e["entity_id"] for e in cands[:6]]}
+        return {
+            "ok": False,
+            "error": f"Eso son {len(cands)} cosas: "
+            + ", ".join(_bonito(e) for e in cands[:6])
+            + ". Diga cuÃ¡l.",
+            "candidatos": [e["entity_id"] for e in cands[:6]],
+        }
     ent = cands[0]
     eid = ent["entity_id"]
     dom = eid.split(".")[0]
 
     # Una cerradura o una puerta de garaje se pide antes. Encender una luz no.
-    if dom in _DELICADOS and _sin_acentos(accion) in (
-            "abrir", "abre", "abrirlo", "cerrar", "cierra", "lock",
-            "bloquea", "unlock", "desbloquea", "desbloquear") \
-            and not params.get("confirmado"):
-        return {"ok": False, "confirmacion_requerida": True,
-                "error": f"{_bonito(ent)} necesita su confirmaciÃ³n, seÃ±or. "
-                         f"Â¿La abro?",
-                "entity_id": eid, "accion": accion}
+    if (
+        dom in _DELICADOS
+        and _sin_acentos(accion)
+        in (
+            "abrir",
+            "abre",
+            "abrirlo",
+            "cerrar",
+            "cierra",
+            "lock",
+            "bloquea",
+            "unlock",
+            "desbloquea",
+            "desbloquear",
+        )
+        and not params.get("confirmado")
+    ):
+        return {
+            "ok": False,
+            "confirmacion_requerida": True,
+            "error": f"{_bonito(ent)} necesita su confirmaciÃ³n, seÃ±or. Â¿La abro?",
+            "entity_id": eid,
+            "accion": accion,
+        }
 
     # Atajos a los servicios de cada dominio. El modelo dice "enciende" y no
     # "turn_on"; se traduce aquÃ­ en vez de obligarle a saber la API.
@@ -943,23 +1093,53 @@ def _domotica_accion_handler(params: dict) -> dict:
     # tenÃ­a "abre" y no "abrir", asÃ­ que "abrir" pasaba de largo y se
     # mandaba tal cual a Home Assistant: POST /api/services/lock/abrir, que
     # no existe, y un 404 sin explicaciÃ³n.
-    ENCIENDE = ("enciende", "on", "prende", "arranca", "abre", "abrir",
-                "abrelo", "activar", "activa")
-    APAGA = ("apaga", "off", "para", "cierra", "cerrar", "desactiva",
-             "desactiva", "apagalo", "baja")
+    ENCIENDE = (
+        "enciende",
+        "on",
+        "prende",
+        "arranca",
+        "abre",
+        "abrir",
+        "abrelo",
+        "activar",
+        "activa",
+    )
+    APAGA = (
+        "apaga",
+        "off",
+        "para",
+        "cierra",
+        "cerrar",
+        "desactiva",
+        "desactiva",
+        "apagalo",
+        "baja",
+    )
     ALIERNA = ("alterna", "toggle", "invierte")
     if accion in ENCIENDE:
-        servicio = {"light": "turn_on", "switch": "turn_on",
-                    "fan": "turn_on", "humidifier": "turn_on",
-                    "media_player": "turn_on", "input_boolean": "turn_on",
-                    "cover": "open_cover", "lock": "unlock",
-                    "vacuum": "start"}.get(dom, "turn_on")
+        servicio = {
+            "light": "turn_on",
+            "switch": "turn_on",
+            "fan": "turn_on",
+            "humidifier": "turn_on",
+            "media_player": "turn_on",
+            "input_boolean": "turn_on",
+            "cover": "open_cover",
+            "lock": "unlock",
+            "vacuum": "start",
+        }.get(dom, "turn_on")
     elif accion in APAGA:
-        servicio = {"light": "turn_off", "switch": "turn_off",
-                    "fan": "turn_off", "humidifier": "turn_off",
-                    "media_player": "turn_off", "input_boolean": "turn_off",
-                    "cover": "close_cover", "lock": "lock",
-                    "vacuum": "return_to_base"}.get(dom, "turn_off")
+        servicio = {
+            "light": "turn_off",
+            "switch": "turn_off",
+            "fan": "turn_off",
+            "humidifier": "turn_off",
+            "media_player": "turn_off",
+            "input_boolean": "turn_off",
+            "cover": "close_cover",
+            "lock": "lock",
+            "vacuum": "return_to_base",
+        }.get(dom, "turn_off")
     elif accion in ALIERNA:
         servicio = "toggle"
     elif accion in ("bloquea", "block", "lock"):
@@ -971,69 +1151,93 @@ def _domotica_accion_handler(params: dict) -> dict:
 
     datos: dict = {"entity_id": eid}
     # ParÃ¡metros opcionales: brillo, temperatura, posiciÃ³n.
-    for k in ("brightness_pct", "brightness", "temperature", "position",
-              "hvac_mode", "percentage", "volume_level"):
+    for k in (
+        "brightness_pct",
+        "brightness",
+        "temperature",
+        "position",
+        "hvac_mode",
+        "percentage",
+        "volume_level",
+    ):
         v = params.get(k)
         if v is None or v == "":
             continue
         try:
-            datos[k] = int(v) if k in ("brightness", "position",
-                                       "percentage") else (
-                float(v) if k == "temperature" else v)
+            datos[k] = (
+                int(v)
+                if k in ("brightness", "position", "percentage")
+                else (float(v) if k == "temperature" else v)
+            )
         except (TypeError, ValueError):
             continue
 
     r = _api(f"/services/{dom}/{servicio}", datos)
     if not r["ok"]:
         return {"ok": False, "error": r["error"]}
-    _estados(forzar=True)          # la cache ya no vale
-    return {"ok": True, "hecho": f"{_bonito(ent)} -> {accion}",
-            "entity_id": eid, "servicio": f"{dom}.{servicio}"}
+    _estados(forzar=True)  # la cache ya no vale
+    return {
+        "ok": True,
+        "hecho": f"{_bonito(ent)} -> {accion}",
+        "entity_id": eid,
+        "servicio": f"{dom}.{servicio}",
+    }
 
 
-CUSTOM_TOOLS.append({
-    "name": "domotica_estado",
-    "risk_level": "low",
-    "requires_confirmation": False,
-    "parameters": {"que": "str, el nombre tal como lo dices (ej: 'luz del salÃ³n')",
-                   "dominio": "str opcional: light, switch, sensor, climate, cover..."},
-    "description": "CÃ³mo estÃ¡ algo en casa (luz, enchufe, sensor, clima, "
-                   "persiana). Ãšsala SIEMPRE que pregunten si algo estÃ¡ "
-                   "encendido, apagado, abierto o a quÃ© temperatura. No lo "
-                   "adivines: di el nombre como lo dirÃ­a el seÃ±or.",
-    "label": "Mirando la domÃ³tica",
-    "handler": _domotica_ver_handler,
-})
+CUSTOM_TOOLS.append(
+    {
+        "name": "domotica_estado",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {
+            "que": "str, el nombre tal como lo dices (ej: 'luz del salÃ³n')",
+            "dominio": "str opcional: light, switch, sensor, climate, cover...",
+        },
+        "description": "CÃ³mo estÃ¡ algo en casa (luz, enchufe, sensor, clima, "
+        "persiana). Ãšsala SIEMPRE que pregunten si algo estÃ¡ "
+        "encendido, apagado, abierto o a quÃ© temperatura. No lo "
+        "adivines: di el nombre como lo dirÃ­a el seÃ±or.",
+        "label": "Mirando la domÃ³tica",
+        "handler": _domotica_ver_handler,
+    }
+)
 
-CUSTOM_TOOLS.append({
-    "name": "domotica_lista",
-    "risk_level": "low",
-    "requires_confirmation": False,
-    "parameters": {"dominio": "str opcional: light, switch, sensor, climate, "
-                             "cover, lock. Sin Ã©l, quÃ© hay en casa"},
-    "description": "QuÃ© dispositivos hay en casa. Sin dominio dice cuÃ¡ntos hay "
-                   "de cada tipo; con dominio (light, switch, sensor...) lista "
-                   "los de ese tipo. Ãšsala si no sabes cÃ³mo se llama algo.",
-    "label": "Listando la domÃ³tica",
-    "handler": _domotica_lista_handler,
-})
+CUSTOM_TOOLS.append(
+    {
+        "name": "domotica_lista",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {
+            "dominio": "str opcional: light, switch, sensor, climate, "
+            "cover, lock. Sin Ã©l, quÃ© hay en casa"
+        },
+        "description": "QuÃ© dispositivos hay en casa. Sin dominio dice cuÃ¡ntos hay "
+        "de cada tipo; con dominio (light, switch, sensor...) lista "
+        "los de ese tipo. Ãšsala si no sabes cÃ³mo se llama algo.",
+        "label": "Listando la domÃ³tica",
+        "handler": _domotica_lista_handler,
+    }
+)
 
-CUSTOM_TOOLS.append({
-    "name": "domotica_accion",
-    "risk_level": "medium",
-    "requires_confirmation": False,
-    "parameters": {"que": "str, el nombre de la cosa",
-                   "accion": "str: enciende, apaga, alterna, o el servicio "
-                             "exacto (turn_on, set_temperature, open_cover)",
-                   "brightness_pct": "int opcional, 0-100 para luces",
-                   "temperature": "num opcional, para el clima",
-                   "confirmado": "bool, solo si el seÃ±or ya ha dicho que sÃ­"},
-    "description": "Enciende, apaga o ajusta algo en casa. Nombres: enciende, "
-                   "apaga, alterna. Con brightness_pct se regula la luz y con "
-                   "temperature el termostato. Las cerraduras y las persianas "
-                   "piden confirmaciÃ³n: si la pide, pregunta al seÃ±or y vuelve "
-                   "a llamarla con confirmado=true.",
-    "label": "Actuando sobre la domÃ³tica",
-    "handler": _domotica_accion_handler,
-})
-
+CUSTOM_TOOLS.append(
+    {
+        "name": "domotica_accion",
+        "risk_level": "high",
+        "requires_confirmation": True,
+        "parameters": {
+            "que": "str, el nombre de la cosa",
+            "accion": "str: enciende, apaga, alterna, o el servicio "
+            "exacto (turn_on, set_temperature, open_cover)",
+            "brightness_pct": "int opcional, 0-100 para luces",
+            "temperature": "num opcional, para el clima",
+            "confirmado": "bool, solo si el seÃ±or ya ha dicho que sÃ­",
+        },
+        "description": "Enciende, apaga o ajusta algo en casa. Nombres: enciende, "
+        "apaga, alterna. Con brightness_pct se regula la luz y con "
+        "temperature el termostato. Las cerraduras y las persianas "
+        "piden confirmaciÃ³n: si la pide, pregunta al seÃ±or y vuelve "
+        "a llamarla con confirmado=true.",
+        "label": "Actuando sobre la domÃ³tica",
+        "handler": _domotica_accion_handler,
+    }
+)

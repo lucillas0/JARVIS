@@ -4,6 +4,7 @@ No guarda estado propio: lee el gateway (`brain/ai_gateway`), que a su vez lee
 la configuracion y las peticiones reales. Aqui solo se cambia de donde se mira
 y quien avisa antes de tocar algo.
 """
+
 from __future__ import annotations
 
 import logging
@@ -27,12 +28,15 @@ def estado() -> dict:
 def modelos(consultar: bool = False) -> dict:
     if consultar:
         registry.todos(True)
-    return {"ok": True, "modelos": registry.todos(),
-            "asignados": registry.configurados(),
-            "seleccion": registry.seleccion(),
-            "nota": "Las capacidades que no se conocen quedan en null: "
-                    "no se ofrecen herramientas a un modelo que no se sabe "
-                    "que las soporte."}
+    return {
+        "ok": True,
+        "modelos": registry.todos(),
+        "asignados": registry.configurados(),
+        "seleccion": registry.seleccion(),
+        "nota": "Las capacidades que no se conocen quedan en null: "
+        "no se ofrecen herramientas a un modelo que no se sabe "
+        "que las soporte.",
+    }
 
 
 def configurar(datos: dict) -> dict:
@@ -43,9 +47,12 @@ def configurar(datos: dict) -> dict:
     es delicado es poner una clave, y eso va por el camino de /config.
     """
     guardado = registry.guardar_seleccion(datos)
-    return {"ok": True, "seleccion": guardado,
-            "asignados": registry.configurados(),
-            "detalle": "Cambio aplicado. Se nota en la siguiente petición."}
+    return {
+        "ok": True,
+        "seleccion": guardado,
+        "asignados": registry.configurados(),
+        "detalle": "Cambio aplicado. Se nota en la siguiente petición.",
+    }
 
 
 def probar(proveedor: str = "groq") -> dict:
@@ -68,8 +75,11 @@ def para_el_centro_de_mando() -> dict:
     uso_24 = stats.resumen(60 * 24)
     return {
         "estado": groq.get("estado", "SIN DATOS"),
-        "modelo": (registry.configurados()[1]["model"] if len(registry.configurados()) > 1
-                   else ""),
+        "modelo": (
+            registry.configurados()[1]["model"]
+            if len(registry.configurados()) > 1
+            else ""
+        ),
         "peticiones": uso_24.get("peticiones", 0),
         "fallos": uso_24.get("fallos", 0),
         "tokens": uso_24.get("total_tokens"),

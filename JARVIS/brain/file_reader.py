@@ -7,11 +7,12 @@ y RTF (conjunto mínimo de control words).
 Para DOCX y PDF también se devuelven imágenes inline (base64 data-URIs)
 para que el overlay pueda mostrarlas junto al texto.
 """
+
+import html as _htmllib
+import logging
 import os
 import re
 import zipfile
-import logging
-import html as _htmllib
 
 log = logging.getLogger("brain.file_reader")
 
@@ -20,26 +21,78 @@ _MAX_IMAGES = 20
 _MAX_IMG_BYTES = 512_000  # bytes; imágenes más grandes se redimensionan
 
 _TEXT_EXTS = {
-    ".txt", ".md", ".markdown", ".log", ".json", ".csv", ".tsv", ".xml",
-    ".ini", ".cfg", ".conf", ".yaml", ".yml", ".py", ".js", ".ts", ".html",
-    ".css", ".sh", ".bat", ".ps1", ".sql", ".rst", ".jsx", ".tsx", ".java",
-    ".c", ".cpp", ".h", ".hpp", ".rs", ".go", ".rb", ".php", ".r", ".swift",
-    ".kt", ".vue", ".svelte", ".toml", ".env", ".dockerfile", ".makefile",
-    ".cs", ".scala", ".lua", ".pl", ".dart", ".ex", ".exs", ".erl", ".hs",
-    ".clj", ".f", ".f90", ".pas", ".asm", ".m", ".mm",
+    ".txt",
+    ".md",
+    ".markdown",
+    ".log",
+    ".json",
+    ".csv",
+    ".tsv",
+    ".xml",
+    ".ini",
+    ".cfg",
+    ".conf",
+    ".yaml",
+    ".yml",
+    ".py",
+    ".js",
+    ".ts",
+    ".html",
+    ".css",
+    ".sh",
+    ".bat",
+    ".ps1",
+    ".sql",
+    ".rst",
+    ".jsx",
+    ".tsx",
+    ".java",
+    ".c",
+    ".cpp",
+    ".h",
+    ".hpp",
+    ".rs",
+    ".go",
+    ".rb",
+    ".php",
+    ".r",
+    ".swift",
+    ".kt",
+    ".vue",
+    ".svelte",
+    ".toml",
+    ".env",
+    ".dockerfile",
+    ".makefile",
+    ".cs",
+    ".scala",
+    ".lua",
+    ".pl",
+    ".dart",
+    ".ex",
+    ".exs",
+    ".erl",
+    ".hs",
+    ".clj",
+    ".f",
+    ".f90",
+    ".pas",
+    ".asm",
+    ".m",
+    ".mm",
 }
 
-_DOC_EXTS = {".pdf", ".docx", ".odt", ".pptx", ".xlsx", ".rtf"}
+_DOC_EXTS = {".pdf", ".docx", ".odt", ".ods", ".odp", ".pptx", ".xlsx", ".rtf"}
 
 
 def _read_text(path: str) -> str:
     for enc in ("utf-8-sig", "utf-8", "latin-1"):
         try:
-            with open(path, "r", encoding=enc, errors="strict") as f:
+            with open(path, encoding=enc, errors="strict") as f:
                 return f.read(MAX_CHARS + 4000)
         except (UnicodeDecodeError, UnicodeError):
             continue
-    with open(path, "r", encoding="utf-8", errors="replace") as f:
+    with open(path, encoding="utf-8", errors="replace") as f:
         return f.read(MAX_CHARS + 4000)
 
 
@@ -66,6 +119,7 @@ def _read_odt(path: str) -> str:
 
 def _read_pdf(path: str) -> str:
     from pypdf import PdfReader
+
     reader = PdfReader(path, strict=False)
     out = []
     for page in reader.pages[:40]:
@@ -75,6 +129,7 @@ def _read_pdf(path: str) -> str:
 
 def _read_pptx(path: str) -> str:
     import xml.etree.ElementTree as ET
+
     ns = {"a": "http://schemas.openxmlformats.org/drawingml/2006/main"}
     parts = []
     with zipfile.ZipFile(path) as z:
@@ -85,10 +140,16 @@ def _read_pptx(path: str) -> str:
             texts = []
             try:
                 root = ET.fromstring(raw)
-                texts = [el.text for el in root.findall(".//a:t", ns) if el.text and el.text.strip()]
+                texts = [
+                    el.text
+                    for el in root.findall(".//a:t", ns)
+                    if el.text and el.text.strip()
+                ]
             except Exception:
-                texts = re.findall(rb"<a:t[^>]*>(.*?)</a:t>", raw, re.S)
-                texts = [t.decode("utf-8", "ignore").strip() for t in texts if t.strip()]
+                texts = re.findall(rb"<a:t[^>]*>(.*?)</a:t>", raw, re.DOTALL)
+                texts = [
+                    t.decode("utf-8", "ignore").strip() for t in texts if t.strip()
+                ]
             if texts:
                 parts.append(" ".join(texts))
     return "\n\n".join(parts)
@@ -96,6 +157,7 @@ def _read_pptx(path: str) -> str:
 
 def _read_xlsx(path: str) -> str:
     import xml.etree.ElementTree as ET
+
     ns = {"m": "http://schemas.openxmlformats.org/spreadsheetml/2006/main"}
     shared = []
     with zipfile.ZipFile(path) as z:
@@ -124,7 +186,8 @@ def _read_xlsx(path: str) -> str:
 
 
 def _read_rtf(path: str) -> str:
-    raw = open(path, "r", encoding="latin-1").read(MAX_CHARS + 4000)
+    with open(path, encoding="latin-1") as _f:
+        raw = _f.read(MAX_CHARS + 4000)
     raw = re.sub(r"\\u([-]?\d+)", lambda m: chr(int(m.group(1)) % 65536), raw)
     raw = re.sub(r"\\'[0-9a-fA-F]{2}", "", raw)
     raw = re.sub(r"\\([a-z]+)(-?\d+)? ?", "", raw)
@@ -136,11 +199,14 @@ def _read_rtf(path: str) -> str:
 #  Helpers para imágenes inline (base64 data-URIs)
 # ------------------------------------------------------------------ #
 
+
 def _downscale_image(raw: bytes, max_w: int = 800) -> bytes:
     """Redimensiona imagen con PIL si es mayor que max_w de ancho."""
     try:
-        from PIL import Image
         import io
+
+        from PIL import Image
+
         img = Image.open(io.BytesIO(raw))
         if img.width > max_w:
             ratio = max_w / img.width
@@ -156,8 +222,10 @@ def _downscale_image(raw: bytes, max_w: int = 800) -> bytes:
 def _img_to_data_uri(raw: bytes) -> str:
     """Convierte bytes de imagen a data-URI (base64)."""
     try:
-        from PIL import Image
         import io
+
+        from PIL import Image
+
         img = Image.open(io.BytesIO(raw))
         if img.mode == "RGBA":
             mime, fmt = "image/png", "PNG"
@@ -175,6 +243,7 @@ def _img_to_data_uri(raw: bytes) -> str:
 
 def _b64enc(data: bytes) -> str:
     import base64
+
     return base64.b64encode(data).decode()
 
 
@@ -182,13 +251,15 @@ def _b64enc(data: bytes) -> str:
 #  DOCX → HTML con imágenes inline
 # ------------------------------------------------------------------ #
 
+
 def _read_docx_html(path: str) -> str:
     """Extrae DOCX a HTML con <p> + <img src='data:...'> inline."""
     import xml.etree.ElementTree as ET
+
     ns = {
-        "w":  "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
-        "a":  "http://schemas.openxmlformats.org/drawingml/2006/main",
-        "r":  "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
+        "w": "http://schemas.openxmlformats.org/wordprocessingml/2006/main",
+        "a": "http://schemas.openxmlformats.org/drawingml/2006/main",
+        "r": "http://schemas.openxmlformats.org/officeDocument/2006/relationships",
         "wp": "http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing",
     }
     parts: list[str] = []
@@ -208,7 +279,10 @@ def _read_docx_html(path: str) -> str:
                 if len(raw) > _MAX_IMG_BYTES:
                     raw = _downscale_image(raw)
                 media[name] = _img_to_data_uri(raw)
-            except Exception:
+            except Exception as _exc:
+                from errores import silenciado
+
+                silenciado(_exc, "file_reader.docx.imagen")
                 continue
 
         # -- 2) Relaciones rId → media path --
@@ -216,9 +290,7 @@ def _read_docx_html(path: str) -> str:
         rels_key = "word/_rels/document.xml.rels"
         if rels_key in z.namelist():
             rels_text = z.read(rels_key).decode("utf-8", "ignore")
-            for m in re.finditer(
-                r'Id="(rId\d+)"[^>]*Target="([^"]+)"', rels_text
-            ):
+            for m in re.finditer(r'Id="(rId\d+)"[^>]*Target="([^"]+)"', rels_text):
                 rid, target = m.groups()
                 target = target.replace("\\", "/")
                 if not target.startswith("word/"):
@@ -244,9 +316,7 @@ def _read_docx_html(path: str) -> str:
                 )
                 target = rid_map.get(rid, "")
                 if target in media and img_count < _MAX_IMAGES:
-                    imgs.append(
-                        f'<div class="di"><img src="{media[target]}" /></div>'
-                    )
+                    imgs.append(f'<div class="di"><img src="{media[target]}" /></div>')
                     img_count += 1
             line = "".join(texts)
             if line.strip():
@@ -260,9 +330,11 @@ def _read_docx_html(path: str) -> str:
 #  PDF → HTML con imágenes inline
 # ------------------------------------------------------------------ #
 
+
 def _read_pdf_html(path: str) -> str:
     """Extrae PDF a HTML con texto + imágenes embebidas (pypdf ≥ 6)."""
     from pypdf import PdfReader
+
     reader = PdfReader(path, strict=False)
     parts: list[str] = []
     img_count = 0
@@ -289,9 +361,15 @@ def _read_pdf_html(path: str) -> str:
                     uri = _img_to_data_uri(raw)
                     parts.append(f'<div class="di"><img src="{uri}" /></div>')
                     img_count += 1
-                except Exception:
+                except Exception as _exc:
+                    from errores import silenciado
+
+                    silenciado(_exc, "file_reader.docx.pagina")
                     continue
-        except Exception:
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "file_reader.docx")
             continue
 
     return "\n".join(parts)
@@ -301,7 +379,18 @@ def _read_pdf_html(path: str) -> str:
 #  API pública
 # ------------------------------------------------------------------ #
 
+
 def preview(path: str) -> dict:
+    # Una ruta no se lee porque sí: tiene que estar en las carpetas
+    # permitidas, y los ficheros de credenciales no se leen ni con la sesion.
+    try:
+        from utilidades_fichero import permitido_leer as _perm
+
+        _ok, _motivo = _perm(path)
+        if not _ok:
+            return {"ok": False, "error": _motivo, "texto": ""}
+    except Exception as _exc:
+        return {"ok": False, "error": f"no se pudo comprobar la ruta: {_exc}"}
     """Devuelve {ok, text?, html?, reason?, truncated?}."""
     try:
         if not path or not os.path.exists(path):
@@ -323,7 +412,9 @@ def preview(path: str) -> dict:
                 html_content = _read_docx_html(path)
             except Exception as e:
                 log.debug("DOCX html fallback: %s", e)
-        elif ext == ".odt":
+        elif ext in (".odt", ".ods", ".odp"):
+            # Los tres llevan content.xml con text:p: el mismo lector vale.
+            # En hojas y diapositivas el texto sale seguido, sin tablas.
             text = _read_odt(path)
         elif ext == ".pptx":
             text = _read_pptx(path)
@@ -332,16 +423,22 @@ def preview(path: str) -> dict:
         elif ext == ".rtf":
             text = _read_rtf(path)
         else:
-            return {"ok": False, "reason": f"No sé leer archivos .{ext or '?'} (puedo abrirlos, no previsualizarlos)"}
+            return {
+                "ok": False,
+                "reason": f"No sé leer archivos .{ext or '?'} (puedo abrirlos, no previsualizarlos)",
+            }
         text = re.sub(r"\n{3,}", "\n\n", (text or "").strip())
         has_html = bool(html_content)
         if not text and not has_html:
-            return {"ok": False, "reason": "No encuentro texto extraíble en el documento"}
+            return {
+                "ok": False,
+                "reason": "No encuentro texto extraíble en el documento",
+            }
         truncated = len(text) > MAX_CHARS
         return {
             "ok": True,
             "text": text[:MAX_CHARS],
-            "html": html_content[:MAX_CHARS * 2] if html_content else None,
+            "html": html_content[: MAX_CHARS * 2] if html_content else None,
             "truncated": truncated,
         }
     except Exception as e:

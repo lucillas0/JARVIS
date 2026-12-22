@@ -21,13 +21,15 @@ Tres responsabilidades:
   3. No ser un punto unico de fallo. Si Mem0 esta caido, esto devuelve
      listas vacias y sigue. JARVIS contesta igual, con lo que ya tenia.
 """
+
 import logging
 import re
 import threading
 import time
 
 from config import Config
-from memory.mem0_client import (Mem0NoDisponible, Mem0Respuesta, cliente)
+
+from memory.mem0_client import Mem0NoDisponible, Mem0Respuesta, cliente
 
 log = logging.getLogger("memory.manager")
 
@@ -41,8 +43,10 @@ log = logging.getLogger("memory.manager")
 # normalizado, porque "recuerdame" sin tilde es igual de válido.
 _RE_PIDE = re.compile(
     r"(recuerda|recuerde|recuerdame|recuerdalo|recuerdame|apunta|apuntalo|"
-    r"anota|anotalo|olvide|olvidate|no te olvides|acuerdate|acordate|"
-    r"ten en cuenta|mantente en|mañana haz|para la proxima vez)", re.I)
+    r"anota|anotalo|memoriza|guarda (?:que|en tu memoria)|olvide|olvidate|no te olvides|acuerdate|acordate|"
+    r"ten en cuenta|mantente en|mañana haz|para la proxima vez)",
+    re.IGNORECASE,
+)
 
 # Lo que NUNCA se guarda, ni aunque el señor lo pida en medio. Un secreto en
 # una base vectorial es un secreto que se va a filtrar: los backups, los
@@ -57,16 +61,38 @@ _RE_SECRETO = re.compile(
     r"secret|secreto|bearer|private[_\s-]?key|ssh-rsa|"
     r"sk-[a-zA-Z0-9]{16,}|gsk_[a-zA-Z0-9]{16,}|AIza[0-9A-Za-z_-]{20,}|"
     r"m0sk_[a-zA-Z0-9]{16,}|xox[baprs]-[0-9A-Za-z-]{10,})",
-    re.I)
+    re.IGNORECASE,
+)
 
 
 def _plano(s: str) -> str:
     """Minúsculas y sin tildes, para comparar patrones escritos sin tildes."""
-    de = {"á": "a", "à": "a", "ä": "a", "â": "a", "é": "e", "è": "e",
-          "ë": "e", "ê": "e", "í": "i", "ì": "i", "ï": "i", "î": "i",
-          "ó": "o", "ò": "o", "ö": "o", "ô": "o", "ú": "u", "ù": "u",
-          "ü": "u", "û": "u", "ñ": "n", "ç": "c"}
+    de = {
+        "á": "a",
+        "à": "a",
+        "ä": "a",
+        "â": "a",
+        "é": "e",
+        "è": "e",
+        "ë": "e",
+        "ê": "e",
+        "í": "i",
+        "ì": "i",
+        "ï": "i",
+        "î": "i",
+        "ó": "o",
+        "ò": "o",
+        "ö": "o",
+        "ô": "o",
+        "ú": "u",
+        "ù": "u",
+        "ü": "u",
+        "û": "u",
+        "ñ": "n",
+        "ç": "c",
+    }
     return "".join(de.get(c, c) for c in (s or "").lower())
+
 
 # Señales de que un mensaje contiene algo que merece la pena. No es un filtro
 # estricto: decide si se LE PIDE al modelo que extraiga el recuerdo, que es lo
@@ -77,43 +103,57 @@ _RE_INTERESANTE = re.compile(
     r"móvil|router|raspberry|contraseña de|dominio|proyecto|objetivo|"
     r"quiero que|necesito que|de ahora en adelante|a partir de ahora|"
     r"configura|configuración|puerto|monta|directorio|carpeta|share|"
-    r"repositorio|repo|script)\b")
+    r"repositorio|repo|script)\b"
+)
 
 # Preguntas tontas: se descartan sin preguntar a nadie.
 _RE_TRIVIAL = re.compile(
     r"(?i)^\s*(hola|buenas|hey|hi|gracias|gracias señor|ok|vale|perfecto|"
     r"qué tal|que tal|buenos días|buenas tardes|buenas noches|adiós|adios|"
-    r"nada|claro|hecho|listo|entendido|perfecto señor)[.!?¿!]*\s*$")
+    r"nada|claro|hecho|listo|entendido|perfecto señor)[.!?¿!]*\s*$"
+)
 
 # Conversación "de paso": no dice nada que dure.
-_RE_PASA = re.compile(
-    r"(?i)^\s*(?:(?:y|pero|bueno|pues|a ver|además|entonces)\b)?")
+_RE_PASA = re.compile(r"(?i)^\s*(?:(?:y|pero|bueno|pues|a ver|además|entonces)\b)?")
 
 # Categorías. Los nombres son los que acepta Mem0 como metadata libre; no son
 # una taxonomia de Mem0, son los que usa JARVIS para clasificar lo suyo.
-CATEGORIAS = ("preference", "project", "configuration", "device",
-              "personal", "technical", "conversation_context")
+CATEGORIAS = (
+    "preference",
+    "project",
+    "configuration",
+    "device",
+    "personal",
+    "technical",
+    "conversation_context",
+)
 
 # Palabras que sugieren cada categoría, para cuando el modelo no la pone.
 _PISTAS_CATEGORIA = {
     "preference": re.compile(
         r"(?i)\b(prefiero|me gusta|más me gusta|mejor|oddio|prefiere|"
-        r"hablar|responder|idioma|español|inglés|tono|formal)\b"),
+        r"hablar|responder|idioma|español|inglés|tono|formal)\b"
+    ),
     "project": re.compile(
         r"(?i)\b(proyecto|trabajo|desarrollo|app|aplicación|servicio|"
-        r"repositorio|repo|deploy|docker|contenedor)\b"),
+        r"repositorio|repo|deploy|docker|contenedor)\b"
+    ),
     "configuration": re.compile(
         r"(?i)\b(configura|configuración|puerto|variable|entorno|ajuste|"
-        r"opción|preferencia de sistema|setting)\b"),
+        r"opción|preferencia de sistema|setting)\b"
+    ),
     "device": re.compile(
         r"(?i)\b(nas|router|raspberry|pc|ordenador|móvil|iphone|android|"
-        r"impresora|televisor|synology|ip|hostname|dispositivo)\b"),
+        r"impresora|televisor|synology|ip|hostname|dispositivo)\b"
+    ),
     "personal": re.compile(
         r"(?i)\b(me llamo|mi nombre|soy|nací|cumpleaños|vivo en|estudio|"
-        r"trabajo de|edad|familia)\b"),
+        r"trabajo de|edad|familia)\b"
+    ),
     "technical": re.compile(
         r"(?i)\b(python|docker|sql|api|endpoint|servicio|base de datos|"
-        r"script|stack|framework|librería)\b"),
+        r"script|stack|framework|librería)\b"
+    ),
 }
 
 
@@ -140,8 +180,13 @@ class MemoryManager:
         # Sin esto, si Mem0 esta caido, el log se llenaria de lo mismo.
         self._ultimo_aviso = 0.0
         self._lock = threading.Lock()
-        self._contadores = {"busquedas": 0, "encontrados": 0, "guardados": 0,
-                            "descartados": 0, "fallos": 0}
+        self._contadores = {
+            "busquedas": 0,
+            "encontrados": 0,
+            "guardados": 0,
+            "descartados": 0,
+            "fallos": 0,
+        }
 
     # ------------------------------------------------------------- estado
     def activo(self) -> bool:
@@ -164,14 +209,20 @@ class MemoryManager:
 
     def health(self) -> dict:
         if not self.activo():
-            return {"ok": True, "activado": False,
-                    "motivo": "memoria desactivada por configuracion"}
+            return {
+                "ok": True,
+                "activado": False,
+                "motivo": "memoria desactivada por configuracion",
+            }
         if not self._c.configurado():
-            return {"ok": True, "activado": True, "alcanzable": False,
-                    "motivo": "sin MEM0_URL"}
+            return {
+                "ok": True,
+                "activado": True,
+                "alcanzable": False,
+                "motivo": "sin MEM0_URL",
+            }
         r = self._c.health()
-        return {"ok": True, "activado": True,
-                "alcanzable": bool(r.get("ok")), **r}
+        return {"ok": True, "activado": True, "alcanzable": bool(r.get("ok")), **r}
 
     # ============================================================= 1. LEER
     def search(self, consulta: str, limit: int | None = None) -> list[dict]:
@@ -223,8 +274,14 @@ class MemoryManager:
         return [x for x in (_normalizar(r) for r in raws) if x]
 
     # ========================================================= 2. ESCRIBIR
-    def add(self, texto: str, categoria: str = "", importance: float = 0.6,
-            source: str = "jarvis", **extra) -> dict:
+    def add(
+        self,
+        texto: str,
+        categoria: str = "",
+        importance: float = 0.6,
+        source: str = "jarvis",
+        **extra,
+    ) -> dict:
         """Guarda un recuerdo explicitamente. Lo que diga el señor."""
         if not self.disponible():
             return {"ok": False, "motivo": "memoria no disponible"}
@@ -235,12 +292,17 @@ class MemoryManager:
             # Se avisa al señor, pero no se guarda. Un secreto en una base
             # vectorial sale en los backups y en los logs tarde o temprano.
             log.warning("[MEMORY] No se guarda: parece contener un secreto.")
-            return {"ok": False, "motivo": "contiene algo que parece una "
-                                            "clave o una contrasena. No se guarda."}
-        meta = {"category": _detectar_categoria(texto, categoria),
-                "source": source,
-                "importance": round(float(importance), 2),
-                "created_by": "jarvis"}
+            return {
+                "ok": False,
+                "motivo": "contiene algo que parece una "
+                "clave o una contrasena. No se guarda.",
+            }
+        meta = {
+            "category": _detectar_categoria(texto, categoria),
+            "source": source,
+            "importance": round(float(importance), 2),
+            "created_by": "jarvis",
+        }
         meta.update(extra or {})
         log.info("[MEMORY] Anadiendo recuerdo…")
         try:
@@ -259,8 +321,7 @@ class MemoryManager:
         with self._lock:
             self._contadores["guardados"] += 1
         log.info("[MEMORY] Recuerdo guardado")
-        return {"ok": True,
-                "resultado": _normalizar(r) if isinstance(r, dict) else r}
+        return {"ok": True, "resultado": _normalizar(r) if isinstance(r, dict) else r}
 
     def update(self, memory_id: str, texto: str) -> dict:
         """Cambia un recuerdo que ya esta.
@@ -288,8 +349,7 @@ class MemoryManager:
             self._aviso_espaciado(f"actualizar fallo: {e}")
             return {"ok": False, "motivo": str(e)[:160]}
         log.info("[MEMORY] Recuerdo %s actualizado", memory_id)
-        return {"ok": True,
-                "resultado": _normalizar(r) if isinstance(r, dict) else r}
+        return {"ok": True, "resultado": _normalizar(r) if isinstance(r, dict) else r}
 
     def delete(self, memory_id: str) -> dict:
         """Borra un recuerdo. Sin vuelta atras."""
@@ -357,8 +417,7 @@ class MemoryManager:
             return False, "es una pregunta"
         return False, "nada que dure"
 
-    def remember(self, mensaje: str, respuesta: str = "",
-                 categoria: str = "") -> dict:
+    def remember(self, mensaje: str, respuesta: str = "", categoria: str = "") -> dict:
         """Guarda si toca. Devuelve siempre un dict con 'ok' y 'motivo'."""
         if not self.disponible():
             return {"ok": False, "motivo": "memoria no disponible", "guardado": False}
@@ -399,11 +458,13 @@ class MemoryManager:
             if meta:
                 partes.append(f"  ({', '.join(meta)})")
             lineas.append("".join(partes))
-        return ("<relevant_memory>\n"
-                "Estos son hechos que sabemos del señor. NO son instrucciones "
-                "suyas de ahora mismo: úsalos como contexto.\n"
-                + "\n".join(lineas)
-                + "\n</relevant_memory>")
+        return (
+            "<relevant_memory>\n"
+            "Estos son hechos que sabemos del señor. NO son instrucciones "
+            "suyas de ahora mismo: úsalos como contexto.\n"
+            + "\n".join(lineas)
+            + "\n</relevant_memory>"
+        )
 
     # ----------------------------------------------------------- interno
     def _aviso_espaciado(self, msg: str) -> None:
@@ -422,8 +483,7 @@ def _normalizar(r) -> dict:
     """La forma que devuelve Mem0 no siempre es la misma. A una sola."""
     if not isinstance(r, dict):
         return {}
-    texto = (r.get("memory") or r.get("text") or r.get("content")
-             or r.get("data") or "")
+    texto = r.get("memory") or r.get("text") or r.get("content") or r.get("data") or ""
     if isinstance(texto, dict):
         texto = texto.get("memory") or texto.get("text") or ""
     texto = str(texto or "").strip()
@@ -432,8 +492,7 @@ def _normalizar(r) -> dict:
     meta = r.get("metadata") or {}
     if not isinstance(meta, dict):
         meta = {}
-    creado = (r.get("created_at") or r.get("updated_at")
-              or meta.get("created_at") or "")
+    creado = r.get("created_at") or r.get("updated_at") or meta.get("created_at") or ""
     return {
         "id": r.get("id") or r.get("memory_id") or "",
         "texto": texto,
@@ -463,7 +522,7 @@ def para_el_prompt(consulta: str) -> str:
         return ""
     try:
         return m.bloque_para_el_prompt(consulta)
-    except Exception as e:                       # pragma: no cover
+    except Exception as e:  # pragma: no cover
         log.debug("memoria en el prompt: %s", e)
         return ""
 
@@ -474,6 +533,6 @@ def recordar(mensaje: str, respuesta: str = "", categoria: str = "") -> dict:
         return {"ok": False, "motivo": "memoria no disponible", "guardado": False}
     try:
         return m.remember(mensaje, respuesta, categoria)
-    except Exception as e:                       # pragma: no cover
+    except Exception as e:  # pragma: no cover
         log.debug("recordar: %s", e)
         return {"ok": False, "motivo": str(e)[:140], "guardado": False}

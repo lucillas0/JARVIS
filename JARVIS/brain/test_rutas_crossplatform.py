@@ -13,6 +13,7 @@ decía que no lo encontraba cuando nunca lo había buscado.
 
     python test_rutas_crossplatform.py
 """
+
 from __future__ import annotations
 
 import os
@@ -71,25 +72,30 @@ def main_() -> int:
     malas = [p for p in vistas if separador_malo(p)]
     comprobar(not malas, f"ninguna ruta mezcla el separador equivocado ({malas[:3]})")
 
-    esperadas = {os.path.join(home, d) for d in
-                 ("Desktop", "Documents", "Downloads", "OneDrive")}
+    esperadas = {
+        os.path.join(home, d) for d in ("Desktop", "Documents", "Downloads", "OneDrive")
+    }
     encontradas = esperadas & set(vistas)
-    comprobar(len(encontradas) >= 3,
-              f"se arman las carpetas personales ({len(encontradas)} de 4)")
+    comprobar(
+        len(encontradas) >= 3,
+        f"se arman las carpetas personales ({len(encontradas)} de 4)",
+    )
 
     if os.name != "nt":
         # En Linux se buscan también las de XDG y las de nombre castellano,
         # que es como se llaman en un escritorio en español.
-        castellano = {os.path.join(home, d) for d in
-                      ("Escritorio", "Documentos", "Descargas")}
-        comprobar(bool(castellano & set(vistas)),
-                  f"y también las de nombre castellano/XDG "
-                  f"({castellano & set(vistas)})")
+        castellano = {
+            os.path.join(home, d) for d in ("Escritorio", "Documentos", "Descargas")
+        }
+        comprobar(
+            bool(castellano & set(vistas)),
+            f"y también las de nombre castellano/XDG ({castellano & set(vistas)})",
+        )
 
     # --- 2. Y que encuentra un fichero DE VERDAD -----------------------
     # Se registra la carpeta temporal como raíz del árbol: `get_roots()` ya
     # tiene su manifiesto propio y aquí lo que se prueba es que la búsqueda
-    #_recorre_ las rutas que dice recorrer.
+    # _recorre_ las rutas que dice recorrer.
     with tempfile.TemporaryDirectory() as d:
         nombre = "fichero-de-prueba-jarvis.txt"
         destino = Path(d) / "Escritorio" / "prueba"
@@ -97,7 +103,7 @@ def main_() -> int:
         (destino / nombre).write_text("hola", encoding="utf-8")
         try:
             filetree.add_root(d)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             comprobar(False, f"no se pudo añadir la raíz de prueba: {exc}")
         # Presupuesto amplio a propósito: aquí lo que se prueba es que la
         # búsqueda LLEGA al fichero, no que sea rápida. Las carpetas
@@ -105,17 +111,20 @@ def main_() -> int:
         # máquina real eso se lleva el presupuesto por delante.
         hits = filetree.find_fast(nombre, limit=5, budget_sec=25.0)
         encontrado = any(str(h).endswith(nombre) for h in hits)
-        comprobar(encontrado,
-                  f"encuentra de verdad el fichero en el disco "
-                  f"({len(hits)} resultados)")
+        comprobar(
+            encontrado,
+            f"encuentra de verdad el fichero en el disco ({len(hits)} resultados)",
+        )
 
     # --- 3. Y que el presupuesto de tiempo se respeta -------------------
     t0 = __import__("time").time()
     filetree.find_fast("otro-fichero-que-no-existe-abc", limit=5)
     dt = __import__("time").time() - t0
-    comprobar(dt <= filetree.find_fast.__defaults__[1] + 2,
-              f"y no se pasa del presupuesto de "
-              f"{filetree.find_fast.__defaults__[1]} s (tardó {dt:.1f})")
+    comprobar(
+        dt <= filetree.find_fast.__defaults__[1] + 2,
+        f"y no se pasa del presupuesto de "
+        f"{filetree.find_fast.__defaults__[1]} s (tardó {dt:.1f})",
+    )
 
     print()
     if fallos:

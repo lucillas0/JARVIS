@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Herramientas del ciclo de desarrollo con OpenCode, para que el señor lo
 pida con su propia voz o desde Discord.
 
@@ -11,6 +10,7 @@ olvida) es que aquí manda el orquestador:
 Ninguna de estas herramientas ejecuta nada sin que el señor haya aprobado el
 plan: `opencode_task_create` solo analiza.
 """
+
 import logging
 
 log = logging.getLogger("tools.dev_tasks")
@@ -38,6 +38,7 @@ def _dev():
     cerebro y no tiene que arrastrar el planificador entero con él.
     """
     from orchestrator.manager import get_manager
+
     return get_manager()
 
 
@@ -56,10 +57,14 @@ def _minutos(segundos) -> str:
 
 
 # --------------------------------------------------------------------------- #
-def crear_tarea(idea: str, project_path: str = "") -> dict:
-    """Crea la tarea y manda a JARVIS analizarla. NO ejecuta nada."""
+def crear_tarea(idea: str, project_path: str = "", model: str = "") -> dict:
+    """Crea la tarea y manda a JARVIS analizarla. NO ejecuta nada.
+
+    El modelo de OpenCode se deja vacio a proposito: al aprobar, OpenCode
+    elige solo su mejor modelo con clave (o el de reserva gratis). JARVIS
+    solo piensa la idea con Groq; el codigo lo hace OpenCode."""
     gestor = _dev()
-    res = gestor.crear(idea, project_path)
+    res = gestor.crear(idea, project_path, model=(model or "").strip())
     if not res.get("ok"):
         return res
     task_id = res["task"]["id"]
@@ -75,9 +80,11 @@ def crear_tarea(idea: str, project_path: str = "") -> dict:
         "pasos": len(plan.get("pasos") or []),
         "riesgos": len(tarea.get("risks") or []),
         "estimacion": (tarea.get("estimate") or {}).get("label", ""),
-        "mensaje": ("He creado la tarea y estoy analizando el proyecto de verdad. "
-                    "En cuanto tenga el plan con sus riesgos te lo enseño en "
-                    "JARVIS Live; hasta entonces no se toca nada."),
+        "mensaje": (
+            "He creado la tarea y estoy analizando el proyecto de verdad. "
+            "En cuanto tenga el plan con sus riesgos te lo enseño en "
+            "JARVIS Live; hasta entonces no se toca nada."
+        ),
     }
 
 
@@ -86,8 +93,12 @@ def revisar_plan(task_id: str, nota: str) -> dict:
     res = _dev().revisar(task_id, nota)
     if not res.get("ok"):
         raise RuntimeError(res.get("error", "No se pudo cambiar el plan."))
-    return {"ok": True, "task_id": task_id, "cambios": res.get("changes", []),
-            "mensaje": "He cambiado el plan. Revísalo en JARVIS Live antes de aprobar."}
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "cambios": res.get("changes", []),
+        "mensaje": "He cambiado el plan. Revísalo en JARVIS Live antes de aprobar.",
+    }
 
 
 def estado_tarea(task_id: str = "") -> dict:
@@ -115,9 +126,13 @@ def estado_tarea(task_id: str = "") -> dict:
     }
     if pendientes:
         resumen["preguntas"] = [
-            {"id": q["id"], "texto": q.get("question", ""),
-             "opciones": [o["label"] for o in q.get("options", [])]}
-            for q in pendientes[:3]]
+            {
+                "id": q["id"],
+                "texto": q.get("question", ""),
+                "opciones": [o["label"] for o in q.get("options", [])],
+            }
+            for q in pendientes[:3]
+        ]
     if tarea.get("status") == "COMPLETED":
         resumen["resultado"] = (tarea.get("result") or {}).get("status", "")
         resumen["resumen"] = (tarea.get("summary") or {}).get("resumen", "")[:600]
@@ -126,10 +141,18 @@ def estado_tarea(task_id: str = "") -> dict:
 
 def listar_tareas() -> dict:
     """Las tareas de desarrollo, la más reciente primero."""
-    return {"ok": True,
-            "tasks": [{"id": t["id"], "idea": t["idea"][:120], "estado": t["status"],
-                       "frase": _frase(t["status"])}
-                      for t in _dev().listar(12)]}
+    return {
+        "ok": True,
+        "tasks": [
+            {
+                "id": t["id"],
+                "idea": t["idea"][:120],
+                "estado": t["status"],
+                "frase": _frase(t["status"]),
+            }
+            for t in _dev().listar(12)
+        ],
+    }
 
 
 def aprobar_tarea(task_id: str) -> dict:
@@ -137,8 +160,11 @@ def aprobar_tarea(task_id: str) -> dict:
     res = _dev().aprobar(task_id)
     if not res.get("ok"):
         raise RuntimeError(res.get("error", "No se pudo lanzar."))
-    return {"ok": True, "task_id": task_id,
-            "mensaje": "Enviando a OpenCode. Puedes seguirlo en vivo en JARVIS Live."}
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "mensaje": "Enviando a OpenCode. Puedes seguirlo en vivo en JARVIS Live.",
+    }
 
 
 def cancelar_tarea(task_id: str) -> dict:
@@ -146,8 +172,11 @@ def cancelar_tarea(task_id: str) -> dict:
     res = _dev().cancelar(task_id)
     if not res.get("ok"):
         raise RuntimeError(res.get("error", "No se pudo detener."))
-    return {"ok": True, "task_id": task_id,
-            "mensaje": res.get("mensaje", "Tarea detenida.")}
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "mensaje": res.get("mensaje", "Tarea detenida."),
+    }
 
 
 def responder_pregunta(task_id: str, question_id: str, respuesta: str) -> dict:
@@ -155,8 +184,19 @@ def responder_pregunta(task_id: str, question_id: str, respuesta: str) -> dict:
     res = _dev().responder(task_id, question_id, {"respuesta": respuesta})
     if not res.get("ok"):
         raise RuntimeError(res.get("error", "No se pudo enviar la respuesta."))
-    return {"ok": True, "task_id": task_id,
-            "mensaje": "Respuesta enviada a OpenCode."}
+    return {"ok": True, "task_id": task_id, "mensaje": "Respuesta enviada a OpenCode."}
+
+
+def reintentar_tarea(task_id: str) -> dict:
+    """Restablece una tarea detenida o fallida en la misma sesion de OpenCode."""
+    res = _dev().reintentar(task_id)
+    if not res.get("ok"):
+        raise RuntimeError(res.get("error", "No se pudo restablecer."))
+    return {
+        "ok": True,
+        "task_id": task_id,
+        "mensaje": res.get("message", "Tarea restablecida: continua OpenCode."),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -166,12 +206,20 @@ def crear_tarea_handler(params: dict) -> dict:
     idea = (params.get("idea") or params.get("task") or "").strip()
     if not idea:
         raise ValueError("Falta la idea.")
-    return crear_tarea(idea, params.get("project_path") or "")
+    return crear_tarea(
+        idea, params.get("project_path") or "", params.get("model") or ""
+    )
+
+
+def reintentar_tarea_handler(params: dict) -> dict:
+    return reintentar_tarea((params.get("task_id") or "").strip())
 
 
 def revisar_plan_handler(params: dict) -> dict:
-    return revisar_plan((params.get("task_id") or "").strip(),
-                        (params.get("note") or params.get("nota") or "").strip())
+    return revisar_plan(
+        (params.get("task_id") or "").strip(),
+        (params.get("note") or params.get("nota") or "").strip(),
+    )
 
 
 def estado_tarea_handler(params: dict) -> dict:
@@ -191,71 +239,123 @@ def cancelar_tarea_handler(params: dict) -> dict:
 
 
 def responder_pregunta_handler(params: dict) -> dict:
-    return responder_pregunta((params.get("task_id") or "").strip(),
-                              (params.get("question_id") or "").strip(),
-                              (params.get("answer") or params.get("respuesta") or "").strip())
+    return responder_pregunta(
+        (params.get("task_id") or "").strip(),
+        (params.get("question_id") or "").strip(),
+        (params.get("answer") or params.get("respuesta") or "").strip(),
+    )
 
 
 DEV_TOOLS = [
-    {"name": "opencode_task_create",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"idea": "str, lo que el señor quiere que haga, tal cual",
-                    "project_path": "str opcional, carpeta donde trabajar"},
-     "description": ("Crea una tarea de desarrollo y manda a JARVIS analizar el proyecto real "
-                     "para proponer un plan con sus riesgos. NO ejecuta nada todavía: el "
-                     "señor tiene que aprobar el plan en JARVIS Live. Úsala cuando pida "
-                     "cambiar o añadir algo a un proyecto que ya existe."),
-     "label": "Analizando la petición con JARVIS",
-     "handler": crear_tarea_handler},
-    {"name": "opencode_task_status",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"task_id": "str opcional, id de la tarea (dev-...)"},
-     "description": ("Estado real de una tarea de desarrollo: fase, sesión de OpenCode, "
-                     "permisos y preguntas pendientes, ficheros tocados, tests y tiempos."),
-     "label": "Viendo el estado del desarrollo",
-     "handler": estado_tarea_handler},
-    {"name": "opencode_task_list",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {},
-     "description": "Lista las tareas de desarrollo con OpenCode.",
-     "label": "Viendo las tareas de desarrollo",
-     "handler": listar_tareas_handler},
-    {"name": "opencode_task_revise",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"task_id": "str, la tarea", "note": "str, lo que quiere cambiar"},
-     "description": ("Cambia el plan de una tarea con una indicación del señor "
-                     "(«usa SQLite», «no uses Docker», «haz copia antes»). Sigue sin ejecutar."),
-     "label": "Cambiando el plan",
-     "handler": revisar_plan_handler},
-    {"name": "opencode_task_approve",
-     "risk_level": "medium",
-     "requires_confirmation": True,
-     "confirm_text": "¿Apruebo el plan y lo envío a OpenCode?",
-     "parameters": {"task_id": "str, la tarea"},
-     "description": ("El señor aprueba el plan: la tarea se envía a OpenCode y empieza a "
-                     "ejecutarse de verdad."),
-     "label": "Enviando el plan a OpenCode",
-     "handler": aprobar_tarea_handler},
-    {"name": "opencode_task_cancel",
-     "risk_level": "medium",
-     "requires_confirmation": True,
-     "confirm_text": "¿Detengo esta tarea? Lo ya escrito se queda.",
-     "parameters": {"task_id": "str, la tarea"},
-     "description": "Detiene una tarea de desarrollo. Lo ya escrito no se borra.",
-     "label": "Deteniendo el desarrollo",
-     "handler": cancelar_tarea_handler},
-    {"name": "opencode_task_answer",
-     "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"task_id": "str, la tarea", "question_id": "str, la pregunta",
-                    "answer": "str, lo que contesta el señor"},
-     "description": ("Responde a una pregunta que OpenCode ha hecho durante la tarea "
-                     "(base de datos, puerto, formato…). No se responde solo: eso lo decide "
-                     "el señor."),
-     "label": "Enviando la respuesta a OpenCode",
-     "handler": responder_pregunta_handler},
+    {
+        "name": "opencode_task_create",
+        "risk_level": "medium",
+        "requires_confirmation": True,
+        "parameters": {
+            "idea": "str, lo que el señor quiere que haga, tal cual",
+            "project_path": "str opcional, carpeta donde trabajar",
+        },
+        "description": (
+            "Crea una tarea de desarrollo: JARVIS la analiza y piensa el plan "
+            "con sus riesgos (con Groq), y al aprobar se la encarga a OpenCode, "
+            "que programa con SU mejor modelo automaticamente (no el de Groq). "
+            "NO ejecuta nada todavía: el señor aprueba el plan en JARVIS Live."
+        ),
+        "label": "Analizando la petición con JARVIS",
+        "handler": crear_tarea_handler,
+    },
+    {
+        "name": "opencode_task_status",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"task_id": "str opcional, id de la tarea (dev-...)"},
+        "description": (
+            "Estado real de una tarea de desarrollo: fase, sesión de OpenCode, "
+            "permisos y preguntas pendientes, ficheros tocados, tests y tiempos."
+        ),
+        "label": "Viendo el estado del desarrollo",
+        "handler": estado_tarea_handler,
+    },
+    {
+        "name": "opencode_task_list",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Lista las tareas de desarrollo con Claude Code.",
+        "label": "Viendo las tareas de desarrollo",
+        "handler": listar_tareas_handler,
+    },
+    {
+        "name": "opencode_task_revise",
+        "risk_level": "medium",
+        "requires_confirmation": True,
+        "parameters": {
+            "task_id": "str, la tarea",
+            "note": "str, lo que quiere cambiar",
+        },
+        "description": (
+            "Cambia el plan de una tarea con una indicación del señor "
+            "(«usa SQLite», «no uses Docker», «haz copia antes»). Sigue sin ejecutar."
+        ),
+        "label": "Cambiando el plan",
+        "handler": revisar_plan_handler,
+    },
+    {
+        "name": "opencode_task_approve",
+        "risk_level": "medium",
+        "requires_confirmation": True,
+        "confirm_text": "¿Apruebo el plan y lo envío a Claude Code?",
+        "parameters": {"task_id": "str, la tarea"},
+        "description": (
+            "El señor aprueba el plan: la tarea se envía a OpenCode y empieza a "
+            "ejecutarse de verdad."
+        ),
+        "label": "Enviando el plan a OpenCode",
+        "handler": aprobar_tarea_handler,
+    },
+    {
+        "name": "opencode_task_cancel",
+        "risk_level": "medium",
+        "requires_confirmation": True,
+        "confirm_text": "¿Detengo esta tarea? Lo ya escrito se queda.",
+        "parameters": {"task_id": "str, la tarea"},
+        "description": (
+            "Detiene (para) una tarea de desarrollo en marcha. Lo ya escrito "
+            "no se borra. Usala cuando el señor pida parar, detener o "
+            "cancelar una tarea."
+        ),
+        "label": "Deteniendo el desarrollo",
+        "handler": cancelar_tarea_handler,
+    },
+    {
+        "name": "opencode_task_retry",
+        "risk_level": "medium",
+        "requires_confirmation": True,
+        "confirm_text": "¿Restablezco esta tarea en OpenCode?",
+        "parameters": {"task_id": "str, la tarea"},
+        "description": (
+            "Restablece (reinicia, reanuda) una tarea detenida o fallida en la "
+            "misma sesion de OpenCode. Usala cuando el señor pida iniciar, "
+            "reanudar, restablecer o reintentar una tarea."
+        ),
+        "label": "Restableciendo el desarrollo",
+        "handler": reintentar_tarea_handler,
+    },
+    {
+        "name": "opencode_task_answer",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {
+            "task_id": "str, la tarea",
+            "question_id": "str, la pregunta",
+            "answer": "str, lo que contesta el señor",
+        },
+        "description": (
+            "Responde a una pregunta que OpenCode ha hecho durante la tarea "
+            "(base de datos, puerto, formato…). No se responde solo: eso lo decide "
+            "el señor."
+        ),
+        "label": "Enviando la respuesta a OpenCode",
+        "handler": responder_pregunta_handler,
+    },
 ]

@@ -14,7 +14,8 @@ Hay dos, y conviene no confundirlas:
 La segunda es opcional. Si MEMORY_ENABLED=0, o si el servicio no esta, este
 paquete sigue funcionando exactamente igual: la conversacion no se rompe.
 """
-from memory.manager import (  # noqa: F401
+
+from memory.manager import (
     CATEGORIAS,
     MemoryManager,
     para_el_prompt,

@@ -16,6 +16,7 @@ ese método ve, así que sin él no hay forma de que detecte el movimiento.
 
     python test_atascamiento.py
 """
+
 from __future__ import annotations
 
 import importlib
@@ -60,9 +61,16 @@ class _AdaptadorFalso:
         if not self.vivo:
             return []
         self._n += 1
-        return [{"id": f"msg_{self._n}", "type": "assistant",
-                 "agent": "build",
-                 "content": [{"type": "text", "text": f"escribiendo el paso {self._n}…"}]}]
+        return [
+            {
+                "id": f"msg_{self._n}",
+                "type": "assistant",
+                "agent": "build",
+                "content": [
+                    {"type": "text", "text": f"escribiendo el paso {self._n}…"}
+                ],
+            }
+        ]
 
     def get_changes(self):
         if not self.vivo:
@@ -94,27 +102,45 @@ def main_() -> int:
 
     # --- 1. El reloj se puede ajustar, con suelo -------------------------
     os.environ["JARVIS_OPENCODE_SIN_PROGRESO"] = "25"
+    # Las constantes de tiempo (_POLL, _SIN_PROGRESO, _GUARDAR, _CAMBIOS,
+    # _TEST_CMDS) viven ahora en `orchestrator.ejecucion.py`, que es donde
+    # esta el mixin que las usa.
+    #
+    # EL ORDEN IMPORTA: hay que recargar `ejecucion` ANTES que `manager`,
+    # porque `manager` hace `class TaskManager(EjecucionMixin)` al
+    # importarse. Si se recarga el manager antes, la clase sigue
+    # heredando el mixin viejo, y el `_POLL` que la prueba acorta (0,2 s)
+    # no se ve: se queda el de siempre (1,2 s) y la espera dura 10 veces
+    # mas. Medido: la bateria se quedaba colgada en esta suite.
+    ejec = importlib.import_module("orchestrator.ejecucion")
+    importlib.reload(ejec)
     mod = importlib.import_module("orchestrator.manager")
     importlib.reload(mod)
-    comprobar(abs(mod._SIN_PROGRESO - 25.0) < 0.01,
-              f"JARVIS_OPENCODE_SIN_PROGRESO=25 se respeta ({mod._SIN_PROGRESO})")
+    comprobar(
+        abs(ejec._SIN_PROGRESO - 25.0) < 0.01,
+        f"JARVIS_OPENCODE_SIN_PROGRESO=25 se respeta ({ejec._SIN_PROGRESO})",
+    )
 
     os.environ["JARVIS_OPENCODE_SIN_PROGRESO"] = "1"
+    importlib.reload(ejec)
     importlib.reload(mod)
-    comprobar(mod._SIN_PROGRESO == 600.0,
-              "un valor de 1 s se rechaza y se queda el de 10 minutos "
-              f"({mod._SIN_PROGRESO})")
+    comprobar(
+        ejec._SIN_PROGRESO == 600.0,
+        "un valor de 1 s se rechaza y se queda el de 10 minutos "
+        f"({ejec._SIN_PROGRESO})",
+    )
 
     os.environ["JARVIS_OPENCODE_SIN_PROGRESO"] = "no-es-un-numero"
+    importlib.reload(ejec)
     importlib.reload(mod)
-    comprobar(mod._SIN_PROGRESO == 600.0,
-              "un valor que no es número no rompe nada")
+    comprobar(ejec._SIN_PROGRESO == 600.0, "un valor que no es número no rompe nada")
 
     os.environ["JARVIS_OPENCODE_SIN_PROGRESO"] = "25"
+    importlib.reload(ejec)
     importlib.reload(mod)
 
-    poll_original = mod._POLL
-    mod._POLL = 0.2          # para que la prueba no dure media hora
+    poll_original = ejec._POLL
+    ejec._POLL = 0.2  # para que la prueba no dure media hora
 
     # --- 2. Turno muerto: se ata y avisa --------------------------------
     tarea = {"id": "dev_test", "project_path": DATOS, "payload": {}}
@@ -124,17 +150,18 @@ def main_() -> int:
     hilo.start()
 
     t0 = time.time()
-    cancelada = gestor._vigilar(tarea, _AdaptadorFalso(vivo=False),
-                                hilo, threading.Event())
+    cancelada = gestor._vigilar(
+        tarea, _AdaptadorFalso(vivo=False), hilo, threading.Event()
+    )
     dt = time.time() - t0
 
     comprobar(not cancelada, "no se dice que el señor la paró")
-    comprobar(tarea["payload"].get("atascada") is True,
-              "marca la tarea como ATASCADA")
-    comprobar(20 <= dt <= 60,
-              f"lo detecta en un rato ({dt:.0f} s), no en dos horas")
-    comprobar(gestor._vistos.get("dev_test") is not None,
-              "y el ciclo de mensajes se usó de verdad, no de mentira")
+    comprobar(tarea["payload"].get("atascada") is True, "marca la tarea como ATASCADA")
+    comprobar(20 <= dt <= 60, f"lo detecta en un rato ({dt:.0f} s), no en dos horas")
+    comprobar(
+        gestor._vistos.get("dev_test") is not None,
+        "y el ciclo de mensajes se usó de verdad, no de mentira",
+    )
 
     # --- 3. Turno que falla al LEERSE también se ata ---------------------
     # Este es el caso que destapó el fallo: con la comprobación dentro del
@@ -159,10 +186,11 @@ def main_() -> int:
     dt = time.time() - t0
     roto.set()
 
-    comprobar(tarea3["payload"].get("atascada") is True,
-              "una lectura que falla NO desactiva la detección")
-    comprobar(20 <= dt <= 60,
-              f"y se atasca igualmente en un rato ({dt:.0f} s)")
+    comprobar(
+        tarea3["payload"].get("atascada") is True,
+        "una lectura que falla NO desactiva la detección",
+    )
+    comprobar(20 <= dt <= 60, f"y se atasca igualmente en un rato ({dt:.0f} s)")
 
     # --- 4. Turno vivo: NO se dispara -----------------------------------
     # Aquí el vigilante NO tiene por qué terminar nunca: eso es lo que se
@@ -178,63 +206,79 @@ def main_() -> int:
     parar = threading.Event()
     # Se vigila más tiempo del umbral (25 s): si el reloj no se moviera con la
     # actividad, a los 25 s ya se habría declarado atascada.
-    threading.Timer(mod._SIN_PROGRESO + 6.0, parar.set).start()
+    threading.Timer(ejec._SIN_PROGRESO + 6.0, parar.set).start()
 
     t0 = time.time()
-    cancelada2 = gestor2._vigilar(tarea2, _AdaptadorFalso(vivo=True),
-                                   hilo2, parar)
+    cancelada2 = gestor2._vigilar(tarea2, _AdaptadorFalso(vivo=True), hilo2, parar)
     dt = time.time() - t0
     vivo.set()
 
     comprobar(cancelada2, "el vigilante sale cuando el señor lo para")
-    comprobar(dt > mod._SIN_PROGRESO,
-              f"ha vigilado más que el umbral ({dt:.0f} s > "
-              f"{mod._SIN_PROGRESO:.0f} s)")
-    comprobar(len(gestor2._vistos.get("dev_viva", ())) > 20,
-              f"el turno vivo va soltando mensajes "
-              f"({len(gestor2._vistos.get('dev_viva', ()))})")
-    comprobar(not tarea2["payload"].get("atascada"),
-              "un turno que sigue hablando NO se da por muerto")
+    comprobar(
+        dt > ejec._SIN_PROGRESO,
+        f"ha vigilado más que el umbral ({dt:.0f} s > {ejec._SIN_PROGRESO:.0f} s)",
+    )
+    comprobar(
+        len(gestor2._vistos.get("dev_viva", ())) > 20,
+        f"el turno vivo va soltando mensajes "
+        f"({len(gestor2._vistos.get('dev_viva', ()))})",
+    )
+    comprobar(
+        not tarea2["payload"].get("atascada"),
+        "un turno que sigue hablando NO se da por muerto",
+    )
 
     # --- 5. Y el cierre distingue los dos casos -------------------------
     os.environ["JARVIS_OPENCODE_SIN_PROGRESO"] = "600"
+    importlib.reload(ejec)
     importlib.reload(mod)
     fuente = inspect.getsource(mod.TaskManager._finalizar)
-    comprobar("atascada" in fuente,
-              "el cierre mira la marca de atascamiento")
+    comprobar("atascada" in fuente, "el cierre mira la marca de atascamiento")
     # El mensaje del atasco tiene que ganar al de «no tiene modelo»: una tarea
     # atascada SÍ estaba sin hacer nada, y si saliera el otro texto culparía
     # a la configuración cuando el problema es que OpenCode se quedó parado.
     i_atasco = fuente.find("if atascada:")
     i_modelo = fuente.find("elif sin_hacer:")
-    comprobar(0 <= i_atasco < i_modelo,
-              "y el mensaje del atasco va ANTES que el de «no tiene modelo»")
+    comprobar(
+        0 <= i_atasco < i_modelo,
+        "y el mensaje del atasco va ANTES que el de «no tiene modelo»",
+    )
 
     # --- 6. `_resumen` aguanta comprobaciones mal formadas -------------
     # Se añadió una comprobación con la clave `detalle` en vez de `detail`, y
     # `_resumen` la leía con corchetes. El KeyError mató el hilo de la tarea y
     # el trabajo se quedó en RUNNING para siempre, sin cerrar ni con error.
-    tarea4 = {"id": "dev_resumen", "idea": "algo", "created_at": time.time(),
-              "project_path": DATOS, "payload": {}}
+    tarea4 = {
+        "id": "dev_resumen",
+        "idea": "algo",
+        "created_at": time.time(),
+        "project_path": DATOS,
+        "payload": {},
+    }
     gestor4 = mod.TaskManager()
     for nombre, comprobaciones in (
-            ("sin ninguna", []),
-            ("con la clave puesta", [{"ok": False, "grave": True,
-                                      "detail": "se rompió"}]),
-            ("con la clave QUE NO es la de _resumen",
-             [{"ok": False, "grave": True, "detalle": "se rompió"}]),
-            ("sin la clave de ok", [{"grave": True, "detail": "raro"}]),
-            ("con campos que no son dict", ["no soy un dict"])):
+        ("sin ninguna", []),
+        ("con la clave puesta", [{"ok": False, "grave": True, "detail": "se rompió"}]),
+        (
+            "con la clave QUE NO es la de _resumen",
+            [{"ok": False, "grave": True, "detalle": "se rompió"}],
+        ),
+        ("sin la clave de ok", [{"grave": True, "detail": "raro"}]),
+        ("con campos que no son dict", ["no soy un dict"]),
+    ):
         try:
             r = gestor4._resumen(tarea4, comprobaciones)
-            comprobar(isinstance(r, dict) and "errores" in r,
-                      f"el resumen sale aunque las comprobaciones traigan: "
-                      f"{nombre}")
-        except Exception as exc:  # noqa: BLE001
-            comprobar(False, f"el resumen revienta con «{nombre}»: "
-                             f"{type(exc).__name__}: {exc}")
+            comprobar(
+                isinstance(r, dict) and "errores" in r,
+                f"el resumen sale aunque las comprobaciones traigan: {nombre}",
+            )
+        except Exception as exc:
+            comprobar(
+                False,
+                f"el resumen revienta con «{nombre}»: {type(exc).__name__}: {exc}",
+            )
 
-    mod._POLL = poll_original
+    ejec._POLL = poll_original
     nunca.set()
     vivo.set()
 

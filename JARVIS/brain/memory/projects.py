@@ -1,6 +1,6 @@
-# -*- coding: utf-8 -*-
 """Memoria de proyectos: qué es cada proyecto, dónde vive y qué se hizo.
 Persiste en DATA_DIR/projects.json. Lo usa 'continúa el proyecto X'."""
+
 import json
 import logging
 import os
@@ -11,12 +11,13 @@ log = logging.getLogger("memory.projects")
 
 def _path() -> str:
     from config import DATA_DIR
+
     return os.path.join(str(DATA_DIR), "projects.json")
 
 
 def _load() -> dict:
     try:
-        with open(_path(), "r", encoding="utf-8") as f:
+        with open(_path(), encoding="utf-8") as f:
             d = json.load(f)
             return d if isinstance(d, dict) else {}
     except Exception:
@@ -64,8 +65,14 @@ def recall(name: str) -> dict | None:
 
 def list_all() -> list:
     d = _load()
-    return [{"name": v.get("name", k), "path": v.get("path", ""),
-             "notes": (v.get("notes", "") or "")[:200]} for k, v in d.items()]
+    return [
+        {
+            "name": v.get("name", k),
+            "path": v.get("path", ""),
+            "notes": (v.get("notes", "") or "")[:200],
+        }
+        for k, v in d.items()
+    ]
 
 
 def touch(name: str, note: str = "") -> None:
@@ -76,7 +83,9 @@ def touch(name: str, note: str = "") -> None:
             if k == q or (q and (q in k or k in q)):
                 d[k]["updated"] = time.time()
                 if note:
-                    d[k]["notes"] = ((d[k].get("notes", "") + "\n" + note).strip())[-2000:]
+                    d[k]["notes"] = ((d[k].get("notes", "") + "\n" + note).strip())[
+                        -2000:
+                    ]
                 _save(d)
                 return
     except Exception as e:

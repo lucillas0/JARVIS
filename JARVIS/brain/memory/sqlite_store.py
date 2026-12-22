@@ -2,28 +2,23 @@
 
 Esquema acorde a la sección 12.1 de la especificación.
 """
+
 import json
 import logging
 import sqlite3
 import threading
+import time
 from datetime import datetime, timedelta
-from typing import Optional
 
 from config import Config
 
 log = logging.getLogger("brain.sqlite")
 
 _lock = threading.Lock()
-_conn: Optional[sqlite3.Connection] = None
+_init_lock = threading.Lock()
+_conn: sqlite3.Connection | None = None
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS messages (
-  id INTEGER PRIMARY KEY AUTOINCREMENT,
-  role TEXT NOT NULL CHECK(role IN ('user','assistant','system')),
-  content TEXT NOT NULL,
-  created_at TEXT DEFAULT CURRENT_TIMESTAMP
-);
-
+AUDIT_SCHEMA = """
 CREATE TABLE IF NOT EXISTS audit_log (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   action_type TEXT NOT NULL,
@@ -36,6 +31,19 @@ CREATE TABLE IF NOT EXISTS audit_log (
   details TEXT,
   created_at TEXT DEFAULT CURRENT_TIMESTAMP
 );
+"""
+
+SCHEMA = (
+    """
+CREATE TABLE IF NOT EXISTS messages (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  role TEXT NOT NULL CHECK(role IN ('user','assistant','system')),
+  content TEXT NOT NULL,
+  created_at TEXT DEFAULT CURRENT_TIMESTAMP
+);
+"""
+    + AUDIT_SCHEMA
+    + """
 
 CREATE TABLE IF NOT EXISTS settings (
   key TEXT PRIMARY KEY,
@@ -264,47 +272,74 @@ CREATE TABLE IF NOT EXISTS resource_decisions (
 );
 
 CREATE INDEX IF NOT EXISTS idx_resource_decisions_at ON resource_decisions(at DESC);
+
+-- --------------------------------------------------------------------- --
+-- Tareas de JARVIS Live (persistencia). Se guardan para que un reinicio no
+-- borre lo que estaba en marcha ni el historial reciente de tareas.
+-- --------------------------------------------------------------------- --
+CREATE TABLE IF NOT EXISTS live_tasks (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  description TEXT DEFAULT '',
+  message TEXT DEFAULT '',
+  state TEXT NOT NULL DEFAULT 'ejecutando'
+      CHECK(state IN ('ejecutando','completada','fallida','cancelada')),
+  agent TEXT DEFAULT 'JARVIS',
+  progress TEXT DEFAULT '',
+  priority TEXT DEFAULT 'normal',
+  started_at REAL NOT NULL,
+  updated_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_live_tasks_state ON live_tasks(state, started_at DESC);
+
+CREATE TABLE IF NOT EXISTS live_task_history (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  message TEXT DEFAULT '',
+  failed INTEGER DEFAULT 0,
+  ended_at REAL NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_live_task_history_ended ON live_task_history(ended_at DESC);
 """
+)
 
 
 def get_conn() -> sqlite3.Connection:
     global _conn
-    if _conn is None:
-        import os
-        # Esta carpeta es un resto de cuando todo vivia junto a los assets. En
-        # Docker /app se copia como root y el contenedor corre con el PUID del
-        # NAS, asi que aqui no se puede crear. Como el makedirs no llevaba
-        # try/except, un PermissionError tumbaba el arranque entero. El .db de
-        # verdad esta en DATA_DIR, que si es un volumen escribible.
+    if _conn is not None:
+        return _conn
+    with _init_lock:
+        if _conn is not None:
+            return _conn
+        conn = sqlite3.connect(Config.DB_PATH, check_same_thread=False)
         try:
-            os.makedirs(Config.BRAIN_DIR / "db", exist_ok=True)
-        except OSError as exc:
-            # No es grave: el .db de verdad esta en DATA_DIR, que si es
-            # escribible. Se anota para no perder la pista de por que existe
-            # una carpeta que no se pudo crear.
-            log.debug("no se pudo crear %s: %s", Config.BRAIN_DIR / "db", exc)
-        _conn = sqlite3.connect(Config.DB_PATH, check_same_thread=False)
-        _conn.row_factory = sqlite3.Row
-        # WAL + synchronous=NORMAL: antes cada mensaje se guardaba con
-        # escritura sincronizada y eran 20 milisegundos por mensaje, el 36%
-        # de todo lo que tardaba JARVIS en responder. Con el diario en WAL
-        # las escrituras van a un fichero aparte y no bloquean la lectura.
-        # Para un registro de conversación, perder como mucho el último
-        # mensaje si se apaga el equipo no cambia nada.
-        try:
-            _conn.execute("PRAGMA journal_mode=WAL")
-            _conn.execute("PRAGMA synchronous=NORMAL")
-            _conn.execute("PRAGMA busy_timeout=5000")
-        except sqlite3.Error as exc:
-            # Sin WAL todo funciona igual, solo que mas lento y con mas riesgo de
-            # "database is locked" bajo concurrencia. Anotado para que si
-            # aparece ese error se sepa que el motor va en modo antiguo.
-            log.debug("SQLite sin WAL ni ajustes de sincronizacion: %s", exc)
-        with _lock:
-            _conn.executescript(SCHEMA)
-            _migrar_riesgos(_conn)
-            _conn.commit()
-    return _conn
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA busy_timeout=5000")
+            try:
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+            except sqlite3.Error as exc:
+                log.debug("SQLite sin WAL ni ajustes de sincronización: %s", exc)
+            tablas = {
+                fila[0]
+                for fila in conn.execute(
+                    "SELECT name FROM sqlite_master WHERE type='table' "
+                    "AND name IN ('audit_log', 'audit_log_vieja')"
+                )
+            }
+            if tablas == {"audit_log_vieja"}:
+                conn.execute("ALTER TABLE audit_log_vieja RENAME TO audit_log")
+                log.info("Tabla de auditoría recuperada de una migración interrumpida.")
+            conn.executescript(SCHEMA)
+            _migrar_riesgos(conn)
+            conn.commit()
+        except BaseException:
+            conn.close()
+            raise
+        _conn = conn
+        return _conn
 
 
 def _migrar_riesgos(conn: sqlite3.Connection) -> None:
@@ -319,26 +354,30 @@ def _migrar_riesgos(conn: sqlite3.Connection) -> None:
     """
     try:
         fila = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE type='table' "
-            "AND name='audit_log'").fetchone()
+            "SELECT sql FROM sqlite_master WHERE type='table' AND name='audit_log'"
+        ).fetchone()
         if not fila or not fila[0]:
             return
         sql = str(fila[0])
         if "'critical'" in sql:
-            return                      # ya migrada
-        filas = conn.execute(
-            "SELECT id, action_type, payload, risk_level, confirmed, result, "
-            "details, created_at FROM audit_log").fetchall()
-        conn.execute("ALTER TABLE audit_log RENAME TO audit_log_vieja")
-        conn.execute(SCHEMA)
-        for f in filas:
-            conn.execute(
+            return  # ya migrada
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            filas = conn.execute(
+                "SELECT id, action_type, payload, risk_level, confirmed, result, "
+                "details, created_at FROM audit_log"
+            ).fetchall()
+            conn.execute("ALTER TABLE audit_log RENAME TO audit_log_vieja")
+            conn.execute(AUDIT_SCHEMA)
+            conn.executemany(
                 "INSERT INTO audit_log (id, action_type, payload, risk_level, "
                 "confirmed, result, details, created_at) VALUES (?,?,?,?,?,?,?,?)",
-                tuple(f))
-        conn.execute("DROP TABLE audit_log_vieja")
-        conn.execute("CREATE INDEX IF NOT EXISTS idx_audit_at "
-                     "ON audit_log(created_at)")
+                (tuple(f) for f in filas),
+            )
+            conn.execute("DROP TABLE audit_log_vieja")
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_audit_at ON audit_log(created_at)"
+            )
         log.info("audit_log migrada a los niveles canónicos (%d filas)", len(filas))
     except sqlite3.Error as exc:
         log.debug("no pude migrar audit_log: %s", exc)
@@ -355,7 +394,7 @@ def add_message(role: str, content: str) -> int:
         return cur.lastrowid
 
 
-def get_recent_messages(limit: int = None) -> list[dict]:
+def get_recent_messages(limit: int | None = None) -> list[dict]:
     conn = get_conn()
     limit = limit or Config.CONTEXT_WINDOW_MESSAGES
     rows = conn.execute(
@@ -374,15 +413,27 @@ def search_messages(keyword: str, limit: int = 10) -> list[dict]:
 
 
 # ---------- auditoría ----------
-def add_audit(action_type: str, payload: dict, risk_level: str,
-              confirmed: Optional[bool], result: str, details: str = "") -> int:
+def add_audit(
+    action_type: str,
+    payload: dict,
+    risk_level: str,
+    confirmed: bool | None,
+    result: str,
+    details: str = "",
+) -> int:
     conn = get_conn()
     with _lock:
         cur = conn.execute(
             "INSERT INTO audit_log (action_type, payload, risk_level, confirmed, result, details) "
             "VALUES (?, ?, ?, ?, ?, ?)",
-            (action_type, json.dumps(payload, ensure_ascii=False), risk_level,
-             confirmed, result, details),
+            (
+                action_type,
+                json.dumps(payload, ensure_ascii=False),
+                risk_level,
+                confirmed,
+                result,
+                details,
+            ),
         )
         conn.commit()
         return cur.lastrowid
@@ -390,11 +441,13 @@ def add_audit(action_type: str, payload: dict, risk_level: str,
 
 def list_audit(limit: int = 50) -> list[dict]:
     conn = get_conn()
-    rows = conn.execute("SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    rows = conn.execute(
+        "SELECT * FROM audit_log ORDER BY id DESC LIMIT ?", (limit,)
+    ).fetchall()
     return [dict(r) for r in rows]
 
 
-def rotate_audit(days: int = None) -> int:
+def rotate_audit(days: int | None = None) -> int:
     """Borra auditoría mayor a N días (rotación automática de 30 días)."""
     days = days or Config.AUDIT_LOG_RETENTION_DAYS
     conn = get_conn()
@@ -433,12 +486,20 @@ def add_dev_task(task: dict) -> None:
             " opencode_model, opencode_agent, created_at, started_at, finished_at,"
             " updated_at, payload) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
             " ON CONFLICT(id) DO NOTHING",
-            (task["id"], task.get("idea", ""), task.get("status", "DRAFT"),
-             task.get("project_path", ""), task.get("opencode_session_id", ""),
-             task.get("opencode_model", ""), task.get("opencode_agent", ""),
-             float(task.get("created_at") or 0.0), task.get("started_at"),
-             task.get("finished_at"), float(task.get("updated_at") or 0.0),
-             json.dumps(task.get("payload") or {}, ensure_ascii=False)),
+            (
+                task["id"],
+                task.get("idea", ""),
+                task.get("status", "DRAFT"),
+                task.get("project_path", ""),
+                task.get("opencode_session_id", ""),
+                task.get("opencode_model", ""),
+                task.get("opencode_agent", ""),
+                float(task.get("created_at") or 0.0),
+                task.get("started_at"),
+                task.get("finished_at"),
+                float(task.get("updated_at") or 0.0),
+                json.dumps(task.get("payload") or {}, ensure_ascii=False),
+            ),
         )
         conn.commit()
 
@@ -452,17 +513,24 @@ def update_dev_task(task_id: str, task: dict) -> None:
             " opencode_session_id = ?, opencode_model = ?, opencode_agent = ?,"
             " started_at = ?, finished_at = ?, updated_at = ?, payload = ?"
             " WHERE id = ?",
-            (task.get("idea", ""), task.get("status", "DRAFT"),
-             task.get("project_path", ""), task.get("opencode_session_id", ""),
-             task.get("opencode_model", ""), task.get("opencode_agent", ""),
-             task.get("started_at"), task.get("finished_at"),
-             float(task.get("updated_at") or 0.0),
-             json.dumps(task.get("payload") or {}, ensure_ascii=False), task_id),
+            (
+                task.get("idea", ""),
+                task.get("status", "DRAFT"),
+                task.get("project_path", ""),
+                task.get("opencode_session_id", ""),
+                task.get("opencode_model", ""),
+                task.get("opencode_agent", ""),
+                task.get("started_at"),
+                task.get("finished_at"),
+                float(task.get("updated_at") or 0.0),
+                json.dumps(task.get("payload") or {}, ensure_ascii=False),
+                task_id,
+            ),
         )
         conn.commit()
 
 
-def get_dev_task(task_id: str) -> Optional[dict]:
+def get_dev_task(task_id: str) -> dict | None:
     conn = get_conn()
     row = conn.execute("SELECT * FROM dev_tasks WHERE id = ?", (task_id,)).fetchone()
     if not row:
@@ -490,6 +558,7 @@ def list_dev_tasks(limit: int = 40) -> list[dict]:
         tareas.append(tarea)
     return tareas
 
+
 # ---------- AI Gateway: uso real de los modelos ----------
 def add_llm_usage(fila: dict) -> None:
     """Guarda una peticion a un modelo. Los tokens pueden venir a None."""
@@ -500,14 +569,23 @@ def add_llm_usage(fila: dict) -> None:
             " input_tokens, output_tokens, total_tokens, latency_ms, retries,"
             " error_kind, streaming, cost, request_id)"
             " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-            (str(fila.get("id") or ""), float(fila.get("at") or 0.0),
-             str(fila.get("provider") or ""), str(fila.get("model") or ""),
-             str(fila.get("task") or ""), 1 if fila.get("ok") else 0,
-             fila.get("input_tokens"), fila.get("output_tokens"),
-             fila.get("total_tokens"), float(fila.get("latency_ms") or 0),
-             int(fila.get("retries") or 0), str(fila.get("error_kind") or ""),
-             1 if fila.get("streaming") else 0, str(fila.get("cost") or "unknown"),
-             str(fila.get("request_id") or "")),
+            (
+                str(fila.get("id") or ""),
+                float(fila.get("at") or 0.0),
+                str(fila.get("provider") or ""),
+                str(fila.get("model") or ""),
+                str(fila.get("task") or ""),
+                1 if fila.get("ok") else 0,
+                fila.get("input_tokens"),
+                fila.get("output_tokens"),
+                fila.get("total_tokens"),
+                float(fila.get("latency_ms") or 0),
+                int(fila.get("retries") or 0),
+                str(fila.get("error_kind") or ""),
+                1 if fila.get("streaming") else 0,
+                str(fila.get("cost") or "unknown"),
+                str(fila.get("request_id") or ""),
+            ),
         )
         conn.commit()
 
@@ -536,3 +614,87 @@ def list_llm_usage(desde: float = 0.0, limite: int = 50) -> list[dict]:
         salida.append(item)
     salida.reverse()
     return salida
+
+
+# ---------- tareas de JARVIS Live (persistencia) ----------
+def live_guardar_tarea(tarea: dict) -> None:
+    """Inserta o actualiza una tarea en ejecución."""
+    conn = get_conn()
+    with _lock:
+        conn.execute(
+            "INSERT INTO live_tasks (id, name, description, message, state,"
+            " agent, progress, priority, started_at, updated_at)"
+            " VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
+            " ON CONFLICT(id) DO UPDATE SET"
+            " name=excluded.name, description=excluded.description,"
+            " message=excluded.message, state=excluded.state,"
+            " agent=excluded.agent, progress=excluded.progress,"
+            " priority=excluded.priority, updated_at=excluded.updated_at",
+            (
+                tarea.get("id", ""),
+                tarea.get("name", ""),
+                tarea.get("description", ""),
+                tarea.get("message", ""),
+                tarea.get("state", "ejecutando"),
+                tarea.get("agent", "JARVIS"),
+                tarea.get("progress", ""),
+                tarea.get("priority", "normal"),
+                float(tarea.get("started_at") or 0.0),
+                float(tarea.get("updated_at") or 0.0),
+            ),
+        )
+        conn.commit()
+
+
+def live_actualizar_estado(
+    tarea_id: str, state: str, progress: str = "", message: str = ""
+) -> None:
+    """Actualiza el estado de una tarea en ejecución."""
+    conn = get_conn()
+    with _lock:
+        conn.execute(
+            "UPDATE live_tasks SET state = ?, progress = ?, message = ?,"
+            " updated_at = ? WHERE id = ?",
+            (state, progress, message, time.time(), tarea_id),
+        )
+        conn.commit()
+
+
+def live_mover_a_historial(
+    tarea_id: str, name: str, message: str = "", failed: bool = False
+) -> None:
+    """Mueve una tarea terminada al historial y la borra de activas."""
+    ahora = time.time()
+    conn = get_conn()
+    with _lock:
+        row = conn.execute(
+            "SELECT name, message FROM live_tasks WHERE id = ?", (tarea_id,)
+        ).fetchone()
+        if row:
+            nombre = row["name"] or name
+            msg = row["message"] or message
+            conn.execute(
+                "INSERT INTO live_task_history (id, name, message, failed, ended_at)"
+                " VALUES (?, ?, ?, ?, ?)"
+                " ON CONFLICT(id) DO NOTHING",
+                (tarea_id, nombre, msg, 1 if failed else 0, ahora),
+            )
+            conn.execute("DELETE FROM live_tasks WHERE id = ?", (tarea_id,))
+            conn.commit()
+
+
+def live_listar_activas() -> list[dict]:
+    """Devuelve las tareas en ejecución."""
+    conn = get_conn()
+    rows = conn.execute("SELECT * FROM live_tasks ORDER BY started_at DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def live_listar_historial(limit: int = 20) -> list[dict]:
+    """Devuelve el historial de tareas terminadas."""
+    conn = get_conn()
+    rows = conn.execute(
+        "SELECT * FROM live_task_history ORDER BY ended_at DESC LIMIT ?",
+        (int(limit),),
+    ).fetchall()
+    return [dict(r) for r in rows]

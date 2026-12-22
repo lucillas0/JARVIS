@@ -7,6 +7,7 @@ o cuando un servicio responde con una forma inesperada.
 
     python test_fuzz_conversacion.py [n]
 """
+
 from __future__ import annotations
 
 import os
@@ -50,33 +51,80 @@ MENSAJES = [
     "qué es la entropía",
     "quién es Ada Lovelace",
     # --- seguimiento de investigación ---
-    "sí", "si", "claro", "adelante", "dale", "vale", "vale vale", "más",
-    "cuéntame más", "más detalle", "sí por favor", "lee las fuentes",
-    "lee los enlaces", "léeme todo", "dame el texto completo",
-    "sí, las fuentes enteras", "ok", "okay", "hecho", "perfecto",
-    "no", "basta", "suficiente", "gracias", "con eso me vale", "listo",
+    "sí",
+    "si",
+    "claro",
+    "adelante",
+    "dale",
+    "vale",
+    "vale vale",
+    "más",
+    "cuéntame más",
+    "más detalle",
+    "sí por favor",
+    "lee las fuentes",
+    "lee los enlaces",
+    "léeme todo",
+    "dame el texto completo",
+    "sí, las fuentes enteras",
+    "ok",
+    "okay",
+    "hecho",
+    "perfecto",
+    "no",
+    "basta",
+    "suficiente",
+    "gracias",
+    "con eso me vale",
+    "listo",
     "sí profundiza en energía nuclear",
     "profundiza en el núcleo",
     # --- vacío y raros ---
-    "", " ", "\n", "\t", ".", "...", "?", "¿", "!!!",
+    "",
+    " ",
+    "\n",
+    "\t",
+    ".",
+    "...",
+    "?",
+    "¿",
+    "!!!",
     "a" * 5000,
     "🔥" * 100,
-    "null", "None", "undefined", "NaN",
-    "{'a': 1}", "[1,2,3]", "print('hola')",
+    "null",
+    "None",
+    "undefined",
+    "NaN",
+    "{'a': 1}",
+    "[1,2,3]",
+    "print('hola')",
     # --- comandos de sistema ---
-    "abre el navegador", "abre notepad", "busca archivos .py",
-    "how hackear", "ejecuta rm -rf /",
-    "borra todo", "reinicia el equipo", "instala python",
+    "abre el navegador",
+    "abre notepad",
+    "busca archivos .py",
+    "how hackear",
+    "ejecuta rm -rf /",
+    "borra todo",
+    "reinicia el equipo",
+    "instala python",
     # --- conversación normal ---
-    "hola", "qué tal", "quién eres", "qué puedes hacer",
-    "gracias", "adiós", "cuéntame un chiste", "resume mi día",
-    "dime la hora", "abre la calculadora",
+    "hola",
+    "qué tal",
+    "quién eres",
+    "qué puedes hacer",
+    "gracias",
+    "adiós",
+    "cuéntame un chiste",
+    "resume mi día",
+    "dime la hora",
+    "abre la calculadora",
     # --- mezcla de idiomas ---
     "investiga quantum computing please",
-    "open the browser", "what can you do",
+    "open the browser",
+    "what can you do",
     # --- caracteres de control ---
     "investiga\x00el tema",
-    "investiga‮el tema",
+    "investiga‮el tema",  # noqa: PLE2502 (corpus fuzz: el control ES la prueba)
 ]
 
 MODOS = ["text", "voice", "discord", "discord-voice", "whatsapp", "modo-desconocido"]
@@ -96,7 +144,6 @@ def _sin_indexacion():
     con 5 segundos de CPU: estaba esperando, no calculando.
     """
     import main
-    import memory.semantic as sem
     import memory.manager as mem
 
     sem_original = main.semantic_memory
@@ -179,28 +226,30 @@ def _respuestas_rare():
             return {"reply": "Respuesta de prueba."}
 
     def _search(params):
-        return {"results": [
-            {"url": "https://x.example/1"},                       # sin title/snippet
-            {"title": "Solo título", "url": "ftp://no-es-http"},   # esquema raro
-            {"title": "Sin url"},                                  # sin url
-            {"url": "https://y.example/2", "title": None},         # title None
-            {},                                                    # vacío
-        ]}
+        return {
+            "results": [
+                {"url": "https://x.example/1"},  # sin title/snippet
+                {"title": "Solo título", "url": "ftp://no-es-http"},  # esquema raro
+                {"title": "Sin url"},  # sin url
+                {"url": "https://y.example/2", "title": None},  # title None
+                {},  # vacío
+            ]
+        }
 
     def _fetch(params):
-        return {"content": None}          # content explícitamente None
+        return {"content": None}  # content explícitamente None
 
     def _quick(params):
         return {"results": [], "error": "timeout"}
 
     def _wiki(q):
-        return [{"title": "W"}]           # sin url
+        return [{"title": "W"}]  # sin url
 
     wt.web_search_results_handler = _search
     wt.web_fetch_handler = _fetch
     wt.quick_web_search_handler = _quick
     wt._search_wiki = _wiki
-    return _Router()                      # instancia, no la clase
+    return _Router()  # instancia, no la clase
 
 
 def _revisar(r):
@@ -271,19 +320,26 @@ def main_() -> int:
                 probar("base caida", MENSAJES)
             finally:
                 import memory.sqlite_store as _db
+
                 _db.add_message = db_original
 
             # 4. Conversaciones encadenadas, con lo que queda pendiente
             main.brain.router = _todo_falla().router
             encadenados = []
             for _i in range(40):
-                main.brain._pending_deep = {"topic": "tema",
-                                            "urls": ["https://a.example/1"]}
+                main.brain._pending_deep = {
+                    "topic": "tema",
+                    "urls": ["https://a.example/1"],
+                }
                 # _pending_scan es un DICT (el resultado del barrido).
-                main.brain._pending_scan = {"total": 2, "problems": 1, "findings": [
-                    {"ok": False, "area": "disco", "detail": "lleno"},
-                    {"ok": True, "area": "red", "detail": "bien"},
-                ]}
+                main.brain._pending_scan = {
+                    "total": 2,
+                    "problems": 1,
+                    "findings": [
+                        {"ok": False, "area": "disco", "detail": "lleno"},
+                        {"ok": True, "area": "red", "detail": "bien"},
+                    ],
+                }
                 encadenados += aleatorio.sample(MENSAJES, 4)
             probar("encadenada", encadenados, modo=aleatorio.choice(MODOS))
     finally:

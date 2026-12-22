@@ -5,6 +5,7 @@ comandos y de mas. Sale de la tabla `messages`, que es lo unico que hay.
 
 Endpoint: GET /api/recap  -> { ok, ...datos }
 """
+
 from __future__ import annotations
 
 import re
@@ -35,20 +36,28 @@ RUTA_RE = re.compile(
 )
 # JARVIS no recibe ordenes de terminal sino frases ('abre el marca'), asi que
 # para el recuento de acciones se miran los verbos de intentanza.
-ORDENES_RE = re.compile(r"^\s*(/[a-z\-]+|\$ |powershell|cmd |git |npm |node )", re.I)
+ORDENES_RE = re.compile(
+    r"^\s*(/[a-z\-]+|\$ |powershell|cmd |git |npm |node )", re.IGNORECASE
+)
 ACCIONES = (
-    (re.compile(r"^\s*(abre|abrir|open)\b", re.I), "abrir"),
-    (re.compile(r"^\s*(crea|crear|genera|generar|make)\b", re.I), "crear"),
-    (re.compile(r"^\s*(lee|leer|read|abre y lee)\b", re.I), "leer"),
-    (re.compile(r"^\s*(escribe|escribir|write|guarda)\b", re.I), "escribir"),
-    (re.compile(r"^\s*(busca|buscar|search|encuentra)\b", re.I), "buscar"),
-    (re.compile(r"^\s*(instala|instalar|install)\b", re.I), "instalar"),
-    (re.compile(r"^\s*(compila|compilar|build|construye)\b", re.I), "compilar"),
-    (re.compile(r"^\s*(analiza|analizar|revisa|revisar|mira)\b", re.I), "analizar"),
-    (re.compile(r"^\s*(resume|resumir)\b", re.I), "resumir"),
-    (re.compile(r"^\s*(descarga|descargar|download)\b", re.I), "descargar"),
-    (re.compile(r"^\s*(copia|copiar|copy)\b", re.I), "copiar"),
-    (re.compile(r"^\s*(sustituye|reemplaza|rename)\b", re.I), "renombrar"),
+    (re.compile(r"^\s*(abre|abrir|open)\b", re.IGNORECASE), "abrir"),
+    (re.compile(r"^\s*(crea|crear|genera|generar|make)\b", re.IGNORECASE), "crear"),
+    (re.compile(r"^\s*(lee|leer|read|abre y lee)\b", re.IGNORECASE), "leer"),
+    (re.compile(r"^\s*(escribe|escribir|write|guarda)\b", re.IGNORECASE), "escribir"),
+    (re.compile(r"^\s*(busca|buscar|search|encuentra)\b", re.IGNORECASE), "buscar"),
+    (re.compile(r"^\s*(instala|instalar|install)\b", re.IGNORECASE), "instalar"),
+    (
+        re.compile(r"^\s*(compila|compilar|build|construye)\b", re.IGNORECASE),
+        "compilar",
+    ),
+    (
+        re.compile(r"^\s*(analiza|analizar|revisa|revisar|mira)\b", re.IGNORECASE),
+        "analizar",
+    ),
+    (re.compile(r"^\s*(resume|resumir)\b", re.IGNORECASE), "resumir"),
+    (re.compile(r"^\s*(descarga|descargar|download)\b", re.IGNORECASE), "descargar"),
+    (re.compile(r"^\s*(copia|copiar|copy)\b", re.IGNORECASE), "copiar"),
+    (re.compile(r"^\s*(sustituye|reemplaza|rename)\b", re.IGNORECASE), "renombrar"),
 )
 
 
@@ -86,13 +95,18 @@ def resumen(dias: int = 7) -> dict:
             (corte,),
         ).fetchall()
         con.close()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return {"ok": False, "reason": f"{type(exc).__name__}: {exc}"}
 
     if not filas:
         return {
-            "ok": True, "vacio": True, "dias": dias, "sesiones": 0,
-            "mensajes": 0, "comandos": 0, "ficheros": 0,
+            "ok": True,
+            "vacio": True,
+            "dias": dias,
+            "sesiones": 0,
+            "mensajes": 0,
+            "comandos": 0,
+            "ficheros": 0,
         }
 
     sesiones = 1
@@ -142,12 +156,8 @@ def resumen(dias: int = 7) -> dict:
         "del_usuario": del_usuario,
         "del_jarvis": del_jarvis,
         "segundos": int(ultimo - primero_ts),
-        "comandos": [
-            {"nombre": n, "veces": c} for n, c in comandos.most_common(8)
-        ],
-        "ficheros": [
-            {"nombre": n, "veces": c} for n, c in ficheros.most_common(8)
-        ],
+        "comandos": [{"nombre": n, "veces": c} for n, c in comandos.most_common(8)],
+        "ficheros": [{"nombre": n, "veces": c} for n, c in ficheros.most_common(8)],
         "ultima_peticion": ultimo_usuario,
     }
 
@@ -157,7 +167,7 @@ def registrar(app) -> None:
     async def api_recap(dias: int = 7):
         try:
             datos = resumen(max(1, min(30, int(dias))))
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             return JSONResponse(
                 status_code=500,
                 content={"ok": False, "reason": f"{type(exc).__name__}: {exc}"},

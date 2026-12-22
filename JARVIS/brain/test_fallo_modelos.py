@@ -20,13 +20,15 @@ camino viejo —que existe para eso— no se probaba nunca.
 
     python test_fallo_modelos.py
 """
+
 from __future__ import annotations
 
 import os
-import time
 import sys
 import tempfile
+import time
 from pathlib import Path
+from unittest.mock import patch
 
 BRAIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BRAIN))
@@ -50,10 +52,13 @@ def probar_el_mensaje():
     # Una sola clave: el mensaje viejo decía "los tres".
     r = mensaje(["groq-light", "groq"], {"Groq": "sin cuota (límite de la API)"}, True)
     comprobar("tres" not in r, f"no inventa un número de proveedores: {r[:80]!r}")
-    comprobar("groq-light" not in r,
-              f"y no cuenta groq-light como otro proveedor: {r[:80]!r}")
-    comprobar("Groq" in r and "Groq" in r.count("Groq") * "Groq",
-              f"nombra el proveedor: {r[:80]!r}")
+    comprobar(
+        "groq-light" not in r, f"y no cuenta groq-light como otro proveedor: {r[:80]!r}"
+    )
+    comprobar(
+        "Groq" in r and "Groq" in r.count("Groq") * "Groq",
+        f"nombra el proveedor: {r[:80]!r}",
+    )
 
     # Con clave mala tiene que decirlo y sugerir qué hacer.
     r = mensaje(["groq"], {"Groq": "la clave no es válida o está caducada"}, True)
@@ -61,18 +66,27 @@ def probar_el_mensaje():
     comprobar("/setup" in r, "y dice dónde se arregla")
 
     # Sin cuota: otra causa, otra pista.
-    r = mensaje(["groq"], {"Groq": "sin cuota (límite de la API), esperando 30 s"}, True)
+    r = mensaje(
+        ["groq"], {"Groq": "sin cuota (límite de la API), esperando 30 s"}, True
+    )
     comprobar("cuota" in r, f"distingue la cuota de la clave: {r[:90]!r}")
     comprobar("/setup" not in r, "y no manda a /setup si no es cosa de claves")
 
     # Los tres de verdad: cuenta bien y da el detalle de cada uno.
-    r = mensaje(["groq", "gemini", "openrouter"],
-                {"Groq": "sin cuota (límite de la API)",
-                 "Gemini": "la clave no es válida o está caducada"}, True)
-    comprobar("Groq, Gemini y OpenRouter" in r,
-              f"los enumera con comas y «y»: {r[:110]!r}")
-    comprobar("Groq:" in r and "Gemini:" in r,
-              "y da el motivo de cada uno por separado")
+    r = mensaje(
+        ["groq", "gemini", "openrouter"],
+        {
+            "Groq": "sin cuota (límite de la API)",
+            "Gemini": "la clave no es válida o está caducada",
+        },
+        True,
+    )
+    comprobar(
+        "Groq, Gemini y OpenRouter" in r, f"los enumera con comas y «y»: {r[:110]!r}"
+    )
+    comprobar(
+        "Groq:" in r and "Gemini:" in r, "y da el motivo de cada uno por separado"
+    )
 
     # Sin red, lo dice.
     r = mensaje(["groq", "gemini"], {}, False)
@@ -89,10 +103,8 @@ def probar_que_no_inventa_causas():
     print("\n2. No inventa nada que no sepa")
     # Sin motivo conocido: no debe inventar uno.
     r = mensaje(["groq"], {}, True)
-    comprobar("Groq:" not in r,
-              f"sin motivo registrado no inventa ninguno: {r[:90]!r}")
-    comprobar("registro" in r,
-              "y dice dónde mirar en vez de suponer")
+    comprobar("Groq:" not in r, f"sin motivo registrado no inventa ninguno: {r[:90]!r}")
+    comprobar("registro" in r, "y dice dónde mirar en vez de suponer")
 
 
 def probar_red_de_seguridad():
@@ -110,11 +122,11 @@ def probar_red_de_seguridad():
         def chat(self, *a, **kw):
             # Lo que devuelve el gateway cuando los proveedores fallan: un
             # resultado con ok=False y SIN texto.
-            return {"ok": False, "reply": "", "provider": "none",
-                    "fallback": True}
+            return {"ok": False, "reply": "", "provider": "none", "fallback": True}
 
     # Se falsea el import del gateway para que devuelva el fallo.
     import ai_gateway.gateway as gw_real
+
     original = gw_real.instancia
     gw_real.instancia = _Gateway().instancia
     try:
@@ -122,16 +134,23 @@ def probar_red_de_seguridad():
 
         def _legacy(*a, **kw):
             llamado["n"] += 1
-            return {"reply": "Respuesta por el camino viejo.",
-                    "provider": "legacy", "fallback": True}
+            return {
+                "reply": "Respuesta por el camino viejo.",
+                "provider": "legacy",
+                "fallback": True,
+            }
 
         router._respond_legacy = _legacy
         r = router.respond([{"role": "user", "content": "hola"}])
-        comprobar(llamado["n"] == 1,
-                  f"un gateway con ok=False SÍ pasa al camino viejo "
-                  f"(lo llamó {llamado['n']} vez/veces)")
-        comprobar(r.get("reply") == "Respuesta por el camino viejo.",
-                  f"y la respuesta es la del camino viejo: {r.get('reply')!r}")
+        comprobar(
+            llamado["n"] == 1,
+            f"un gateway con ok=False SÍ pasa al camino viejo "
+            f"(lo llamó {llamado['n']} vez/veces)",
+        )
+        comprobar(
+            r.get("reply") == "Respuesta por el camino viejo.",
+            f"y la respuesta es la del camino viejo: {r.get('reply')!r}",
+        )
     finally:
         gw_real.instancia = original
 
@@ -163,8 +182,10 @@ def probar_no_toca_el_exito():
 
         router._respond_legacy = _legacy
         r = router.respond([{"role": "user", "content": "hola"}])
-        comprobar(r.get("reply") == "Va bien.",
-                  f"con ok=True devuelve la del gateway: {r.get('reply')!r}")
+        comprobar(
+            r.get("reply") == "Va bien.",
+            f"con ok=True devuelve la del gateway: {r.get('reply')!r}",
+        )
         comprobar(llamado["n"] == 0, "y no llama al camino viejo por nada")
     finally:
         gw_real.instancia = original
@@ -188,24 +209,33 @@ def probar_modelo_alterno():
     router = mr.ModelRouter()
 
     from ai_gateway.providers import groq as _groq_api
+
     original_listar = _groq_api.listar_modelos
     original_completar = _groq_api.completar
     _groq_api.listar_modelos = lambda timeout=8.0: [
-        {"id": "openai/gpt-oss-120b"}, {"id": "qwen/qwen3.8-27b"},
-        {"id": "openai/gpt-oss-20b"}, {"id": "whisper-large-v3"},
+        {"id": "openai/gpt-oss-120b"},
+        {"id": "qwen/qwen3.8-27b"},
+        {"id": "openai/gpt-oss-20b"},
+        {"id": "whisper-large-v3"},
         {"id": "meta-llama/llama-prompt-guard-2-22m"},
     ]
 
     try:
         alterno = router._modelo_alterno_groq("openai/gpt-oss-120b")
-        comprobar(alterno == "qwen/qwen3.8-27b",
-                  f"elige el más grande que no sea de voz: {alterno!r}")
-        comprobar("whisper" not in alterno and "guard" not in alterno,
-                  "y no escoge ni el de voz ni el de vigilancia")
-        comprobar(router._modelo_alterno_groq("qwen/qwen3.8-27b") != "",
-                  "y si el alternativo también está ocupado, propone otro")
+        comprobar(
+            alterno == "qwen/qwen3.8-27b",
+            f"elige el más grande que no sea de voz: {alterno!r}",
+        )
+        comprobar(
+            "whisper" not in alterno and "guard" not in alterno,
+            "y no escoge ni el de voz ni el de vigilancia",
+        )
+        comprobar(
+            router._modelo_alterno_groq("qwen/qwen3.8-27b") != "",
+            "y si el alternativo también está ocupado, propone otro",
+        )
 
-        from ai_gateway.errors import AIError, RATE_LIMITED
+        from ai_gateway.errors import RATE_LIMITED, AIError
 
         pedidos = []
 
@@ -218,13 +248,18 @@ def probar_modelo_alterno():
         _groq_api.completar = _completar
         mr._GROQ_COOLDOWN = 0.0
         mr._GROQ_PENALTY = 0
-        r = router._chat_groq([{"role": "user", "content": "hola"}])
-        comprobar(r == "Respuesta del modelo alterno.",
-                  f"responde con el otro modelo: {r!r}")
-        comprobar(len(pedidos) >= 2,
-                  f"y lo intenta: {pedidos[:3]}")
-        comprobar("qwen/qwen3.8-27b" in pedidos,
-                  f"y el segundo intento es el alterno: {pedidos[:3]}")
+        with patch.object(mr, "_tiene_clave", return_value=True):
+            r = router._chat_groq(
+                [{"role": "user", "content": "hola"}], model="openai/gpt-oss-120b"
+            )
+        comprobar(
+            r == "Respuesta del modelo alterno.", f"responde con el otro modelo: {r!r}"
+        )
+        comprobar(len(pedidos) >= 2, f"y lo intenta: {pedidos[:3]}")
+        comprobar(
+            "qwen/qwen3.8-27b" in pedidos,
+            f"y el segundo intento es el alterno: {pedidos[:3]}",
+        )
     finally:
         _groq_api.listar_modelos = original_listar
         _groq_api.completar = original_completar
@@ -250,7 +285,9 @@ def probar_espera_enfriamiento():
     original_completar = _groq_api.completar
     original_listar = _groq_api.listar_modelos
     _groq_api.listar_modelos = lambda timeout=8.0: [
-        {"id": "openai/gpt-oss-120b"}, {"id": "qwen/qwen3.8-27b"}]
+        {"id": "openai/gpt-oss-120b"},
+        {"id": "qwen/qwen3.8-27b"},
+    ]
 
     try:
         # Groq está en enfriamiento y a punto de liberarse.
@@ -266,9 +303,12 @@ def probar_espera_enfriamiento():
 
         _groq_api.completar = _completar
         router._groq_esperado = False
-        r = router._chat_groq([{"role": "user", "content": "hola"}])
-        comprobar(r == "Respuesta tras esperar.",
-                  f"contesta tras esperar al enfriamiento: {r!r}")
+        with patch.object(mr, "_tiene_clave", return_value=True):
+            r = router._chat_groq([{"role": "user", "content": "hola"}])
+        comprobar(
+            r == "Respuesta tras esperar.",
+            f"contesta tras esperar al enfriamiento: {r!r}",
+        )
         comprobar(len(llamadas) == 1, f"y lo intenta una vez: {llamadas}")
 
         # Sin reloj (o sin tiempo) NO espera: se rinde, que es lo de antes.
@@ -276,7 +316,8 @@ def probar_espera_enfriamiento():
         mr._GROQ_COOLDOWN = time.time() + 60.0
         router._groq_esperado = False
         llamadas.clear()
-        r = router._chat_groq([{"role": "user", "content": "hola"}])
+        with patch.object(mr, "_tiene_clave", return_value=True):
+            r = router._chat_groq([{"role": "user", "content": "hola"}])
         comprobar(r is None, "sin reloj no espera: se rinde")
         comprobar(llamadas == [], f"y ni siquiera lo intenta: {llamadas}")
     finally:
@@ -288,6 +329,13 @@ def probar_espera_enfriamiento():
 
 
 def main_() -> int:
+    # Esta suite necesita el modelo de verdad: comprueba el camino
+    # de fallo (un proveedor caido, una cuota agotada). Con el doble
+    # de pruebas ese camino no existe, asi que se salta.
+    from pruebas_comun import saltar_si_doble
+
+    if saltar_si_doble("Fallo de modelos"):
+        return 0
     print("FALLO DE MODELOS · el mensaje dice la causa y hay red de seguridad")
     probar_el_mensaje()
     probar_que_no_inventa_causas()

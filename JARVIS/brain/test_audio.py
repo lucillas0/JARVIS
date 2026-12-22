@@ -18,6 +18,7 @@ vaciarlo el bucle se frenaría y la palabra clave respondería más tarde.
 
     python brain/test_audio.py
 """
+
 from __future__ import annotations
 
 import os
@@ -87,7 +88,7 @@ def esperas_del_worker(istream, playing, muestras, vueltas: int = 3) -> list:
     try:
         e._playback_worker()
     except _Parada:
-        return anotadas          # tope alcanzado: es como se sale del while True
+        return anotadas  # tope alcanzado: es como se sale del while True
     finally:
         va.time.sleep = real
     return anotadas
@@ -100,19 +101,25 @@ def main_() -> int:
     pendiente = esperas_del_worker(None, False, 3)
     nada = esperas_del_worker(None, False, 0)
 
-    print(f"    esperas -> mic abierto: {mic} | sonando: {sonando} | "
-          f"pendientes: {pendiente} | sin nada: {nada}")
+    print(
+        f"    esperas -> mic abierto: {mic} | sonando: {sonando} | "
+        f"pendientes: {pendiente} | sin nada: {nada}"
+    )
 
-    comprobar(all(s == 0.02 for s in mic),
-              f"con el micro abierto, 20 ms siempre ({mic})")
-    comprobar(all(s == 0.02 for s in sonando),
-              f"mientras suena, 20 ms siempre ({sonando})")
-    comprobar(all(s == 0.02 for s in pendiente),
-              f"con muestras pendientes, 20 ms ({pendiente})")
-    comprobar(all(s == 0.1 for s in nada),
-              f"sin micro ni sonido, 100 ms ({nada})")
-    comprobar(bool(mic) and max(nada) >= 5 * min(mic),
-              "y el ahorro es de al menos 5 veces")
+    comprobar(
+        all(s == 0.02 for s in mic), f"con el micro abierto, 20 ms siempre ({mic})"
+    )
+    comprobar(
+        all(s == 0.02 for s in sonando), f"mientras suena, 20 ms siempre ({sonando})"
+    )
+    comprobar(
+        all(s == 0.02 for s in pendiente),
+        f"con muestras pendientes, 20 ms ({pendiente})",
+    )
+    comprobar(all(s == 0.1 for s in nada), f"sin micro ni sonido, 100 ms ({nada})")
+    comprobar(
+        bool(mic) and max(nada) >= 5 * min(mic), "y el ahorro es de al menos 5 veces"
+    )
 
     print()
     if _fallos:

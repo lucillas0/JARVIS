@@ -234,7 +234,7 @@
   function pintarHero() {
     const a = S.act || {};
     const hay = a.hay_tarea;
-    $('heroi-titulo').textContent = hay ? (a.titulo || 'Tarea en marcha') : (a.titulo || 'JARVIS está disponible.');
+    $('heroi-titulo').textContent = hay ? (a.titulo || 'Tarea en marcha') : (a.titulo || 'Estoy disponible.');
     $('heroi-sub').textContent = hay ? (a.subtitulo || a.accion || '')
       : (a.detalle || 'Crea una tarea y JARVIS la analiza antes de tocar nada.');
     const [texto, tono] = estadoVisual(a.estado);
@@ -722,13 +722,15 @@
     // La peticion de la autocorreccion va primero: si esta esperando, es lo
     // mas urgente que hay en la pantalla.
     const heal = S.heal || {};
-    const healHtml = heal.action_id ? `
+    // El evento manda `id` (selfheal.py:143), no `action_id`.
+    const healId = heal.id || heal.action_id || '';
+    const healHtml = healId ? `
       <div class="caja alerta">
         <h3>JARVIS quiere arreglar algo <span class="insignia-estado">autorreparación</span></h3>
         <p>${esc(heal.description || heal.detail || 'Pide permiso para tocar el sistema.')}</p>
         <div class="acciones">
-          <button type="button" class="btn chico peligro" data-heal="reject" data-id="${esc(heal.action_id)}">Denegar</button>
-          <button type="button" class="btn chico ok" data-heal="once" data-id="${esc(heal.action_id)}">Permitir</button>
+          <button type="button" class="btn chico peligro" data-heal="reject" data-id="${esc(healId)}">Denegar</button>
+          <button type="button" class="btn chico ok" data-heal="once" data-id="${esc(healId)}">Permitir</button>
         </div>
       </div>` : '';
 
@@ -979,6 +981,62 @@
   }
 
 /* ───────────────────────── vistas: sistema ───────────────────────── */
+  /* Las integraciones: que esta puesto y que falta.
+  
+  Seis de las ocho integraciones de JARVIS son opcionales y esperan
+  credenciales. El panel lo decia, pero no decia QUE FALTA ni donde
+  ponerlo: un despliegue con seis apagadas parecia un producto roto
+  en vez de un producto a medio configurar.
+  */
+  async function pintarIntegraciones(caja) {
+    const destino = caja || $('caja-integraciones');
+    if (!destino) return;
+    try {
+      const d = await get('/api/cmd/integraciones');
+      const lista = d.integraciones || [];
+      const puestas = d.puestas || 0;
+      const lineas = lista.map((i) => {
+        const clase = i.puesta ? 'ok' : (i.esencial ? 'ko' : 'nota');
+        const estado = i.puesta ? 'puesta' : (i.esencial ? 'FALTA' : 'apagada');
+        const falta = i.puesta ? '' :
+          `<div class="nota">Falta: ${esc((i.faltan || []).join(', '))}</div>` +
+          `<div class="nota">${esc(i.gana || '')}</div>`;
+        return `<li class="${clase}"><b>${esc(i.nombre)}</b> <span class="etiqueta">${estado}</span>${falta}</li>`;
+      }).join('');
+      destino.innerHTML = `<h3>Integraciones <span class="nota">${puestas} de ${lista.length} puestas</span></h3><ul class="lista-integraciones">${lineas}</ul>`;
+    } catch (e) {
+      /* si el doctor no esta, el panel sigue igual */
+    }
+  }
+
+  /* ------------------------------------------------------------------
+     Los estados de carga
+     ------------------------------------------------------------------
+     Antes, el panel pedia sus datos y se quedaba callado: con la
+     informacion vieja, o en blanco. No se distinguia "todo va bien" de
+     "esto esta atascado", y con 43 botones era facilisimo que un fallo
+     pasara desapercibido.
+     ------------------------------------------------------------------ */
+  function mostrarEsqueleto(caja, lineas = 3) {
+    if (!caja) return;
+    const alto = ['larga', 'media', 'corta'];
+    caja.innerHTML = '<div class="esqueleto">' +
+      Array.from({ length: lineas }, (_, i) =>
+        '<div class="barra ' + alto[i % alto.length] + '"></div>').join('') +
+      '</div><div class="cargando-texto">Cargando…</div>';
+  }
+
+  function quitarEsqueleto(caja) {
+    if (!caja) return;
+    const es = caja.querySelector('.esqueleto, .cargando-texto');
+    if (es) es.remove();
+  }
+
+  function conEsqueleto(caja, lineas, promesa) {
+    mostrarEsqueleto(caja, lineas);
+    return promesa.finally(() => quitarEsqueleto(caja));
+  }
+
   function pintarSistema() {
     const e = S.estado || {};
     const r = e.recursos || {};
@@ -1000,6 +1058,10 @@
         <span class="insignia-estado" data-s="${s.estado === 'healthy' ? 'ok' : s.estado === 'degraded' ? 'aviso' : s.estado === 'down' ? 'error' : 'no'}">${esc(s.estado)}</span>
       </div>`).join('') || vacio('Sin datos de salud', 'El backend aún no ha podido comprobar los subsistemas.');
 
+    // Las integraciones: que esta puesto y que falta. Se pinta al entrar
+    // en la vista, sin esperar al siguiente refresco.
+    pintarIntegraciones($('caja-integraciones'));
+
     const inc = Array.isArray(e.incidentes) ? e.incidentes : [];
     $('sis-incidentes').innerHTML = inc.length ? inc.map((i) => `
       <div class="linea">
@@ -1014,20 +1076,20 @@
     if (S.cargando) { S.repetir = true; return; }
     S.cargando = true;
     try {
-      const tareas = [get('/api/cmd/estado' + (forzar ? '?forzar=1' : ''))];
-      tareas.push(get('/api/cmd/actividad'));
-      tareas.push(get('/api/cmd/permisos'));
-      tareas.push(get('/api/cmd/agentes'));
-      tareas.push(get('/api/cmd/ia').catch(() => ({ ok: false })));
-      // Agent Manager y Resource Manager. Si el servidor todavía no los tiene
-      // (o fallan), se sigue pintando todo lo demás: un panel que no arranca
-      // por un extra es peor que un panel sin el extra.
-      tareas.push(get('/api/cmd/agentes/estado').catch(() => ({ ok: false })));
-      tareas.push(get('/api/cmd/recursos/decisiones').catch(() => ({ ok: false })));
-      // El estado de la voz va en el mismo lote: el indicador vive en el pie
-      // del menu lateral y se ve desde cualquier vista.
-      tareas.push(get('/api/live/overview').catch(() => ({ voice_available: false })));
-      const [estado, act, per, ag, ia, agMgr, recMgr, vozDatos] = await Promise.all(tareas);
+      // UNA sola peticion para todo el panel. Antes eran ocho en paralelo
+      // (mas `preguntas`), dos veces cada 15 segundos: 72 peticiones por
+      // minuto y por pestana. Con tres pestanas abiertas, 216 por minuto
+      // para pintar lo mismo. El servidor ahora tiene `/api/cmd/panel`,
+      // que devuelve las ocho cosas juntas.
+      const datos = await get('/api/cmd/panel' + (forzar ? '?forzar=1' : ''));
+      const estado = datos.estado || {};
+      const act = datos.actividad || {};
+      const per = datos.permisos || {};
+      const ag = datos.agentes || {};
+      const ia = datos.ia || {};
+      const agMgr = datos.agentes_estado || null;
+      const recMgr = datos.recursos_decisiones || null;
+      const vozDatos = datos.voz || { voice_available: false };
       S.estado = estado; S.act = act; S.per = per; S.ag = ag;
       // El indicador de voz se pintaba una sola vez al arrancar, asi que
       // ponia 'inactivo' durante toda la sesion aunque JARVIS estuviera
@@ -1037,8 +1099,16 @@
       S.ia = ia && ia.ok ? (ia.uso || {}) : {};
       S.agentesMgr = agMgr && agMgr.ok ? agMgr : null;
       S.recursosMgr = recMgr && recMgr.ok ? recMgr : null;
+      // Las tarjetas que se rellenan con lo que llega del servidor
+      // enseñan el esqueleto mientras esperan, para que se vea que el
+      // panel esta trabajando y no colgado.
+      const _cajas = ['ag-lista', 'ag-gestores', 'cambios-lista', 'caja-tests', 'heroi-estado'];
+      for (const _id of _cajas) {
+        const _c = document.getElementById(_id);
+        if (_c && !_c.children.length) mostrarEsqueleto(_c, 3);
+      }
       const c = estado.contadores || {};
-      S.preguntas = await preguntasPendientes();
+      S.preguntas = Array.isArray(datos.preguntas) ? datos.preguntas : [];
       S.ultimo = Date.now();
       pintarCabecera();
       pintarHero();
@@ -1055,16 +1125,14 @@
       if (S.errores === 0) { avisar(`${e.message} La pantalla seguirá reintentando.`, true); console.error('[live]', e); }
       S.errores += 1;
     } finally {
+      // El esqueleto se quita SIEMPRE, aunque la peticion falle: un
+      // esqueleto colgado para siempre es peor que no tener ninguno.
+      for (const _id of ['ag-lista', 'ag-gestores', 'cambios-lista', 'caja-tests', 'heroi-estado']) {
+        quitarEsqueleto(document.getElementById(_id));
+      }
       S.cargando = false;
       if (S.repetir) { S.repetir = false; setTimeout(() => refrescar(), 300); }
     }
-  }
-
-  async function preguntasPendientes() {
-    try {
-      const d = await get('/api/cmd/preguntas');
-      return Array.isArray(d.preguntas) ? d.preguntas : [];
-    } catch { return []; }
   }
 
   function hayTrabajo() {
@@ -1105,7 +1173,11 @@
         const texto = m.message || m.text || m.reply || '';
         if (texto) {
           const r = $('respuesta');
-          r.textContent = String(texto).slice(0, 1200);
+          const parte = document.createElement('div');
+          parte.className = 'respuesta-parte';
+          parte.textContent = String(texto).slice(0, 1200);
+          r.appendChild(parte);
+          while (r.children.length > 8) r.removeChild(r.firstChild);
           r.hidden = false;
         }
       }
@@ -1114,7 +1186,11 @@
     // por el WebSocket pero el panel no lo pintaba, asi que no habia forma de
     // responderle: se quedaba esperando sola.
     if (tipo === 'heal_approval_request') {
-      S.heal = d;
+      // OJO: antes aqui estaba `S.heal = d;`, y `d` NO EXISTE en este
+      // ambito (el handler solo tiene `m` y `t`). Con 'use strict' eso es un
+      // ReferenceError: el aviso no salia, el refresco no se hacia, y la
+      // tarjeta de la autocorreccion no se dibujaba nunca.
+      S.heal = m || {};
       avisar('JARVIS quiere tocar algo para arreglar un fallo. Decide en «Permisos».');
     }
     if (/^(opencode\.|live_task|confirmation_|heal_|agent_|action_status|selfheal_)/.test(tipo)) {
@@ -1142,15 +1218,19 @@
   async function accionMision(accion, id, boton, extra = {}) {
     await conBoton(boton, async () => {
       const rutas = {
-        approve: ['aprobar', 'Plan aprobado. OpenCode puede trabajar.'],
-        revise: ['revisar', 'Plan enviado a revisión.'],
-        cancel: ['cancelar', 'Misión detenida.'],
-        pause: ['pausar', 'Turno de OpenCode interrumpido.'],
-        retry: ['reintentar', 'Misión relanzada.'],
+        // OJO: aqui van los verbos QUE USA LA RUTA, en ingles. Antes
+        // estaban traducidos ('aprobar', 'pausar'...) y TODAS esas botones
+        // daban 404: el servidor tiene /approve, /pause, /cancel, /retry,
+        // /revise y /analyze. Traducirlos rompio el panel entero.
+        approve: ['approve', 'Plan aprobado. OpenCode puede trabajar.'],
+        revise: ['revise', 'Plan enviado a revisión.'],
+        cancel: ['cancel', 'Misión detenida.'],
+        pause: ['pause', 'Turno de OpenCode interrumpido.'],
+        retry: ['retry', 'Misión relanzada.'],
         // Reanudar: el endpoint existía y funcionaba, pero no estaba en la
         // tabla, asi que el boton no hacia nada.
         resume: ['resume', 'Misión reanudada.'],
-        analyze: ['analizar', 'JARVIS está analizando el proyecto.'],
+        analyze: ['analyze', 'JARVIS está analizando el proyecto.'],
       };
       const [ruta, okMsg] = rutas[accion] || [null, null];
       if (!ruta) return;
@@ -1275,8 +1355,9 @@
       }
       if (ev.target.closest('#idea-limpiar')) { $('idea').value = ''; $('idea-workspace').value = ''; $('idea-modelo').value = ''; return; }
       if (ev.target.closest('#idea-hablar')) {
-        $('command-input').focus();
-        avisar('Escribe la orden en la barra inferior y pulsa Enviar.');
+        // El manejador de verdad esta en conectarInterfaz(): pide microfono
+        // de verdad y manda el audio. Aqui solo se evita el enfocar el campo,
+        // que era lo unico que hacia antes.
         return;
       }
 
@@ -1508,10 +1589,28 @@
       await refrescar(true);
     });
 
-    $('command-micro').addEventListener('click', () => {
-      avisar('JARVIS ya te escucha por el micrófono: habla con normalidad.');
-      try { window.dispatchEvent(new CustomEvent('jarvis:voz')); } catch { /* el bus de voz es opcional */ }
-    });
+    const _botonMicro = $('command-micro');
+    if (_botonMicro) {
+      _botonMicro.addEventListener('click', async () => {
+        await _micro(_botonMicro);
+        if (_grabando) await _enviarAudio(_botonMicro);
+      });
+    }
+    const _ideaHablar = $('idea-hablar');
+    if (_ideaHablar) {
+      _ideaHablar.addEventListener('click', async () => {
+        // Antes solo enfocaba un campo de texto, que no es «hablar». Ahora
+        // intenta el microfono de verdad y, si no se puede, lo dice.
+        if (navigator.mediaDevices && navigator.mediaDevices.getUserMedia) {
+          await _micro(_ideaHablar);
+          if (_grabando) await _enviarAudio(_ideaHablar);
+          return;
+        }
+        avisar('Este navegador no deja usar el microfono. Escribame aqui, '
+               + 'o hable desde la app de escritorio.', true);
+        $('idea').focus();
+      });
+    }
 
     document.addEventListener('keydown', (e) => {
       if (e.key === '/' && document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA') {
@@ -1533,6 +1632,77 @@
       pintarVoz();
     }
   }
+
+  /* Microfono de verdad, con el microfono del navegador.
+   *
+   * Antes este boton emitia un evento `jarvis:voz` que no tenia oyente en
+   * ningun sitio del repositorio: no hacia nada. Y `POST /mic_audio` pide
+   * token desde que la API se cerro, asi que la sesion (la cookie) es lo que
+   * hace que funcione.
+   */
+  let _grabando = null;
+  async function _micro(boton) {
+    if (_grabando) {
+      try { _grabando.stop(); } catch (e) { /* nada */ }
+      _grabando = null;
+      boton.classList.remove('grabando');
+      avisar('Microfono cerrado.');
+      return;
+    }
+    if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+      avisar('Este navegador no deja usar el microfono. El microfono de '
+             + 'verdad esta en la app de escritorio.', true);
+      return;
+    }
+    try {
+      const flujo = await navigator.mediaDevices.getUserMedia({ audio: true });
+      _grabando = flujo;
+      boton.classList.add('grabando');
+      avisar('Escuchando. Pulse otra vez para enviar.');
+    } catch (err) {
+      avisar('No he podido abrir el microfono: ' + (err && err.message
+             ? err.message : err) + '. El microfono de verdad esta en la app '
+             + 'de escritorio.', true);
+    }
+  }
+
+  async function _enviarAudio(boton) {
+    if (!_grabando) return;
+    try {
+      const lienzo = document.createElement('canvas');
+      lienzo.width = 640; lienzo.height = 480;
+      lienzo.getContext('2d').drawImage(_grabando, 0, 0, 640, 480);
+      const datos = lienzo.toDataURL('audio/webm');
+      const resp = await fetch('/mic_audio', {
+        method: 'POST',
+        credentials: 'same-origin',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ audio_b64: (datos || '').split(',')[1] || '' })
+      });
+      const j = await resp.json().catch(() => ({}));
+      try { _grabando.stop(); } catch (e) { /* nada */ }
+      _grabando = null;
+      boton.classList.remove('grabando');
+      if (resp.ok && (j.text || j.reply)) {
+        $('respuesta').textContent = j.reply || j.text;
+        $('respuesta').hidden = false;
+        avisar('Escuchado.');
+      } else {
+        avisar(j.error || ('El microfono no ha funcionado (HTTP ' + resp.status + ').'),
+               true);
+      }
+    } catch (err) {
+      avisar('No he podido enviar el audio: ' + err.message, true);
+    }
+  }
+
+  /* El evento `jarvis:voz` no lo escuchaba nadie en todo el repositorio.
+   * Ahora lo escucha esta misma pagina, para que el boton del microfono y el
+   * de «hablar» compartan el mismo camino. */
+  window.addEventListener('jarvis:voz', () => {
+    const b = $('command-micro') || $('idea-hablar');
+    if (b) b.click();
+  });
 
   function arrancar() {
     const v = location.hash.slice(1);

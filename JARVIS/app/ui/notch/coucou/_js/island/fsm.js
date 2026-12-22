@@ -21,9 +21,7 @@ export class IslandStateMachine {
     /** petit → hidden delay, seconds. */
     petitToHiddenDelay = 60;
     /** coucou → petit once the greeting animation ends (no hover). */
-    greetAutoCollapseDelay = 0.6;
-    /** coucou → petit while the mouse hovers the greeting. */
-    greetHoverCollapseDelay = 10;
+    greetAutoCollapseDelay = 1.25;
     /** An alert waiting for an answer stays open, even when the mouse leaves. */
     pinned = false;
     /**
@@ -31,8 +29,6 @@ export class IslandStateMachine {
      * General → Open on hover, off by default), as IslandStateMachine.openOnHover.
      */
     openOnHover = false;
-    /** Grace period after the pointer leaves a hover-opened island, seconds. */
-    hoverCloseDelay = 0.6;
     /** Open because of a hover, until the user clicks inside it. */
     get openedByHover() {
         return this.byHover;
@@ -43,7 +39,7 @@ export class IslandStateMachine {
      * bar from it.
      */
     homeCollapseDueAt = null;
-    homeDelay = 15;
+    homeDelay = 5;
     byHover = false;
     petitHide = null;
     homeCollapse = null;
@@ -72,7 +68,6 @@ export class IslandStateMachine {
                 this.clear("homeCollapse");
                 break;
             case "coucou":
-                this.scheduleGreetCollapse(this.greetHoverCollapseDelay);
                 break;
         }
     }
@@ -128,6 +123,7 @@ export class IslandStateMachine {
     }
     /** Alert or explicit request: open straight to expanded. */
     forceHome() {
+        if (this.state === "home") return;
         this.byHover = false;
         this.cancelTimers();
         this.transition("home");
@@ -160,7 +156,7 @@ export class IslandStateMachine {
         this.clear("homeCollapse");
         if (this.pinned)
             return;
-        const ms = (this.byHover ? this.hoverCloseDelay : this.homeDelay) * 1000;
+        const ms = this.homeDelay * 1000;
         this.homeCollapseDueAt = performance.now() + ms;
         this.homeCollapse = window.setTimeout(() => {
             this.homeCollapse = null;

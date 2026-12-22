@@ -8,18 +8,20 @@ NO VERIFICABLE, nunca como OK.
     python brain/auditoria.py            # human
     python brain/auditoria.py --json     # para maquinas
 """
+
 from __future__ import annotations
 
 import importlib
-import inspect
-import re
 import json
 import os
+import re
 import sys
 import tempfile
 import time
 import traceback
 from pathlib import Path
+
+# Para registrar los fallos que se tragan a proposito.
 
 BRAIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BRAIN))
@@ -30,10 +32,19 @@ resultados: list[dict] = []
 
 def anota(area: str, que: str, estado: str, detalle: str = "") -> None:
     """estado: REAL, PARCIAL, ROTO, NO_VERIFICABLE"""
-    resultados.append({"area": area, "que": que, "estado": estado, "detalle": detalle[:300]})
-    marca = {"REAL": "OK     ", "PARCIAL": "PARCIAL", "ROTO": "ROTO   ",
-             "NO_VERIFICABLE": "SIN DAT"}.get(estado, "?")
-    print(f"  [{marca}] {area}: {que}" + (f"\n            {detalle[:160]}" if detalle else ""))
+    resultados.append(
+        {"area": area, "que": que, "estado": estado, "detalle": detalle[:300]}
+    )
+    marca = {
+        "REAL": "OK     ",
+        "PARCIAL": "PARCIAL",
+        "ROTO": "ROTO   ",
+        "NO_VERIFICABLE": "SIN DAT",
+    }.get(estado, "?")
+    print(
+        f"  [{marca}] {area}: {que}"
+        + (f"\n            {detalle[:160]}" if detalle else "")
+    )
 
 
 defarea = lambda nombre: print(f"\n=== {nombre} ===")
@@ -42,7 +53,7 @@ defarea = lambda nombre: print(f"\n=== {nombre} ===")
 def probar(area: str, que: str, funcion) -> None:
     try:
         valor = funcion()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         anota(area, que, "ROTO", f"{type(exc).__name__}: {exc}")
         return
     anota(area, que, "REAL", str(valor)[:220])
@@ -55,30 +66,40 @@ def auditar_nucleo() -> None:
 
     def _cerebro():
         from main import brain
+
         # Importar main NO arranca el servidor: los sistemas se enganchan en
         # _init_sistemas(), que corre al levantar la app. Aqui solo se mira
         # que la clase existe y que tiene los atributos esperados.
-        campos = [c for c in ("risk", "tools", "router", "proactive", "discord")
-                  if hasattr(brain, c)]
-        return (f"clase Brain con {len(campos)} campos: {campos}; "
-                f"iniciados={'si' if getattr(brain, 'risk', None) else 'no (app no levantada)'}")
+        campos = [
+            c
+            for c in ("risk", "tools", "router", "proactive", "discord")
+            if hasattr(brain, c)
+        ]
+        return (
+            f"clase Brain con {len(campos)} campos: {campos}; "
+            f"iniciados={'si' if getattr(brain, 'risk', None) else 'no (app no levantada)'}"
+        )
 
     probar(area, "Brain tiene risk/tools/router/proactive", _cerebro)
     probar(area, "hay un emit() (Event Bus) con suscriptores", lambda: _bus())
 
 
 def _arranque() -> str:
-    import main  # noqa: F401  (arranca el cerebro entero)
+    import main  # noqa: F401 (el import ES el test: main debe importarse)
+
     return "import ok"
 
 
 def _bus() -> str:
     from main import brain
+
     with brain._live_task_lock:
         tareas = len(brain._live_tasks)
-    tiene = [m for m in ("emit", "record_live_event", "_broadcast")
-             if hasattr(brain, m)]
+    tiene = [
+        m for m in ("emit", "record_live_event", "_broadcast") if hasattr(brain, m)
+    ]
     from command import notify
+
     return f"metodos={tiene} trabajos_vivos={tareas} suscriptores={len(getattr(notify, '_suscriptores', []) or [])}"
 
 
@@ -86,35 +107,44 @@ def auditar_permisos() -> None:
     area = "Permisos"
     probar(area, "RiskEngine clasifica riesgos", lambda: _riesgos())
     probar(area, "Tool Manager tiene catalogo de herramientas", lambda: _herramientas())
-    probar(area, "una herramienta pasa por el Permission Manager", lambda: _permiso_real())
+    probar(
+        area, "una herramienta pasa por el Permission Manager", lambda: _permiso_real()
+    )
 
 
 def _riesgos() -> str:
     from risk_engine import RiskEngine
 
-    return f"niveles={getattr(RiskEngine, 'NIVELES', '?')} " \
-           f"timeout={getattr(RiskEngine, 'CONFIRMATION_TIMEOUT_SECONDS', '?')}"
+    return (
+        f"niveles={getattr(RiskEngine, 'NIVELES', '?')} "
+        f"timeout={getattr(RiskEngine, 'CONFIRMATION_TIMEOUT_SECONDS', '?')}"
+    )
 
 
 def _herramientas() -> str:
-    import importlib
 
     from tool_manager import ToolManager
 
-    manager = ToolManager.__new__(ToolManager)      # sin arrancar nada
+    manager = ToolManager.__new__(ToolManager)  # sin arrancar nada
     try:
-        manager.tools = ToolManager._cargar_tools() if hasattr(
-            ToolManager, "_cargar_tools") else {}
-    except Exception:  # noqa: BLE001
+        manager.tools = (
+            ToolManager._cargar_tools() if hasattr(ToolManager, "_cargar_tools") else {}
+        )
+    except Exception:
         manager.tools = {}
     catalogo = manager.tools or {}
     nombres = sorted(catalogo) if isinstance(catalogo, dict) else [str(catalogo)]
     # Aparte: cuantas herramientas de verdad hay registradas en el paquete tools.
     import pkgutil
-    modulos = [m.name for m in pkgutil.iter_modules(
-        [str(importlib.import_module("tools").__path__)])]
-    return f"registradas={len(nombres)} modulos_de_tools={len(modulos)} " \
-           f"ejemplos={nombres[:5]}"
+
+    modulos = [
+        m.name
+        for m in pkgutil.iter_modules([str(importlib.import_module("tools").__path__)])
+    ]
+    return (
+        f"registradas={len(nombres)} modulos_de_tools={len(modulos)} "
+        f"ejemplos={nombres[:5]}"
+    )
 
 
 def _permiso_real() -> str:
@@ -126,13 +156,21 @@ def _permiso_real() -> str:
     motor = RiskEngine(emit=lambda *a, **k: None)
 
     async def _go():
-        return await motor.check({
-            "name": "auditoria_leer_logs", "risk_level": "low",
-            "requires_confirmation": False, "confirm_text": ""}, {})
+        return await motor.check(
+            {
+                "name": "auditoria_leer_logs",
+                "risk_level": "low",
+                "requires_confirmation": False,
+                "confirm_text": "",
+            },
+            {},
+        )
 
     r = asyncio.run(_go())
-    return (f"check(bajo) -> ok={getattr(r, 'ok', r)} "
-            f"niveles={len(getattr(RiskEngine, 'NIVELES', []) or [])}")
+    return (
+        f"check(bajo) -> ok={getattr(r, 'ok', r)} "
+        f"niveles={len(getattr(RiskEngine, 'NIVELES', []) or [])}"
+    )
 
 
 def auditar_memoria() -> None:
@@ -147,8 +185,12 @@ def _db() -> str:
     from memory import sqlite_store as db
 
     with db.get_conn() as c:
-        tablas = [r[0] for r in c.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'").fetchall()]
+        tablas = [
+            r[0]
+            for r in c.execute(
+                "SELECT name FROM sqlite_master WHERE type='table'"
+            ).fetchall()
+        ]
     return f"{len(tablas)} tablas: {sorted(tablas)[:9]}"
 
 
@@ -158,9 +200,11 @@ def _semantica() -> str:
     motor = semantic.semantic_memory
     try:
         r = motor.recall_context("hola", limit=1)
-        return (f"recall devuelve {type(r).__name__}; motor={type(motor).__name__}; "
-                f"hay_memoria={getattr(motor, 'cargado', '?')}")
-    except Exception as exc:  # noqa: BLE001
+        return (
+            f"recall devuelve {type(r).__name__}; motor={type(motor).__name__}; "
+            f"hay_memoria={getattr(motor, 'cargado', '?')}"
+        )
+    except Exception as exc:
         return f"recall falla: {type(exc).__name__}: {exc}"
 
 
@@ -172,13 +216,15 @@ def _mem0() -> str:
     from memory import manager
 
     try:
-        estado = manager.cliente.estado() if hasattr(manager.cliente, "estado") else None
-    except Exception:  # noqa: BLE001
-        estado = None
+        _estado = (
+            manager.cliente.estado() if hasattr(manager.cliente, "estado") else None
+        )
+    except Exception:
+        _estado = None
     try:
         texto = manager.para_el_prompt("hola")
         return f"url={Config.MEM0_URL} para_el_prompt -> {len(texto or '')} caracteres (no lanza nunca)"
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return f"degradado: {type(exc).__name__}: {exc}"
 
 
@@ -186,12 +232,18 @@ def _perfil() -> str:
     from memory import profile
 
     funciones = [n for n in dir(profile) if not n.startswith("_")]
-    leer = next((getattr(profile, n) for n in ("cargar", "perfil", "obtener")
-                 if hasattr(profile, n)), None)
+    leer = next(
+        (
+            getattr(profile, n)
+            for n in ("cargar", "perfil", "obtener")
+            if hasattr(profile, n)
+        ),
+        None,
+    )
     try:
         datos = leer() if leer else {}
         claves = sorted(datos)[:6] if isinstance(datos, dict) else "?"
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         claves = f"error {type(exc).__name__}"
     return f"funciones={funciones[:5]} contenido={claves}"
 
@@ -209,8 +261,10 @@ def _gateway() -> str:
     from ai_gateway import gateway
 
     e = gateway.instancia().estado()
-    return (f"proveedores={[p['id'] for p in e['proveedores']]} "
-            f"asignados={[a['tarea'] for a in e['asignados']]}")
+    return (
+        f"proveedores={[p['id'] for p in e['proveedores']]} "
+        f"asignados={[a['tarea'] for a in e['asignados']]}"
+    )
 
 
 def _registro() -> str:
@@ -234,9 +288,10 @@ def _red_groq() -> str:
     # El User-Agent no es opcional: Cloudflare rechaza con 1010 la firma de
     # `urllib`, y eso llegaba aquí como un "bloqueada" que no era del chave sino
     # de cómo hacíamos la petición.
-    peticion = urllib.request.Request(f"{g.base_url()}/models",
-                                     headers={"Authorization": "Bearer prueba",
-                                              "User-Agent": g._USER_AGENT})
+    peticion = urllib.request.Request(
+        f"{g.base_url()}/models",
+        headers={"Authorization": "Bearer prueba", "User-Agent": g._USER_AGENT},
+    )
     try:
         with urllib.request.urlopen(peticion, timeout=8) as r:
             return f"contesta {r.status}"
@@ -244,7 +299,7 @@ def _red_groq() -> str:
         if exc.code in (401, 403):
             return f"llega y responde {exc.code} (red OK; bloqueada o sin clave)"
         return f"HTTP {exc.code}"
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return f"sin red hacia Groq ({type(exc).__name__})"
 
 
@@ -259,7 +314,11 @@ def auditar_misiones() -> None:
     area = "Misiones"
     probar(area, "orquestador con estados y persistencia", lambda: _orquestador())
     probar(area, "planificador construye plan + riesgos reales", lambda: _planner())
-    probar(area, "validación automática (no trusts 'OpenCode terminó')", lambda: _validacion())
+    probar(
+        area,
+        "validación automática (no trusts 'OpenCode terminó')",
+        lambda: _validacion(),
+    )
 
 
 def _orquestador() -> str:
@@ -279,22 +338,25 @@ def _planner() -> str:
     escr = tf.mkdtemp(prefix="planner-")
     (Path(escr) / "README.md").write_text("x", encoding="utf-8")
     (Path(escr) / "main.py").write_text("print('hola')\n", encoding="utf-8")
-    firma = str(ins.signature(planner.analizar))
+    _firma = str(ins.signature(planner.analizar))
     try:
         salida = planner.analizar(escr, "añade una función de prueba")
         pasos = (salida.get("plan") or {}).get("pasos") or salida.get("pasos") or []
         riesgos = salida.get("riesks") or salida.get("riesgos") or []
-        return (f"analizar(ruta, idea) -> pasos={len(pasos)} riesgos={len(riesgos)} "
-                f"claves={sorted(salida)[:6]}")
+        return (
+            f"analizar(ruta, idea) -> pasos={len(pasos)} riesgos={len(riesgos)} "
+            f"claves={sorted(salida)[:6]}"
+        )
     except TypeError:
         salida = planner.analizar("añade una función de prueba", escr)
         return f"analizar(idea, ruta) -> claves={sorted(salida)[:6]}"
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return f"analizar falla: {type(exc).__name__}: {exc}"
 
 
 def _validacion() -> str:
     import inspect as ins
+
     from orchestrator.manager import TaskManager
 
     src = ins.getsource(TaskManager._validar)
@@ -304,12 +366,15 @@ def _validacion() -> str:
 
 def auditar_recuperacion() -> None:
     area = "Recuperacion"
-    probar(area, "al reiniciar, las misiones a medias se explican", lambda: _recuperar())
+    probar(
+        area, "al reiniciar, las misiones a medias se explican", lambda: _recuperar()
+    )
     probar(area, "autocorrector con deteccion y propuesta", lambda: _selfheal())
 
 
 def _recuperar() -> str:
     import inspect as ins
+
     from orchestrator.manager import TaskManager
 
     src = ins.getsource(TaskManager.recuperar).lower()
@@ -319,8 +384,10 @@ def _recuperar() -> str:
 def _selfheal() -> str:
     from memory import selfheal
 
-    return f"detectores={len(getattr(selfheal, 'REGLAS', []) or getattr(selfheal, 'PATRONES', []) or [])} " \
-           f"funciones={[n for n in dir(selfheal) if n.startswith(('anali', 'detec', 'propon', 'auto'))][:5]}"
+    return (
+        f"detectores={len(getattr(selfheal, 'REGLAS', []) or getattr(selfheal, 'PATRONES', []) or [])} "
+        f"funciones={[n for n in dir(selfheal) if n.startswith(('anali', 'detec', 'propon', 'auto'))][:5]}"
+    )
 
 
 def auditar_automatizaciones() -> None:
@@ -329,21 +396,29 @@ def auditar_automatizaciones() -> None:
 
 
 def _auto() -> str:
-    import inspect as ins
 
     from tools import auto_tools as a
 
     catalogo = getattr(a, "AUTO_TOOLS", {}) or {}
-    disparadores = sorted({str(t.get("disparador") or t.get("tipo") or
-                               t.get("trigger") or "?")
-                           for t in catalogo.values()
-                           if isinstance(t, dict)}) if isinstance(catalogo, dict) else []
+    disparadores = (
+        sorted(
+            {
+                str(t.get("disparador") or t.get("tipo") or t.get("trigger") or "?")
+                for t in catalogo.values()
+                if isinstance(t, dict)
+            }
+        )
+        if isinstance(catalogo, dict)
+        else []
+    )
     desde = []
     for n in dir(a):
         if n.startswith("programar") or n in ("crear_tarea", "agendar"):
             desde.append(n)
-    return (f"herramientas={len(catalogo)} disparadores={disparadores or 'sin declarar'} "
-            f"crear={desde or 'via tool'}")
+    return (
+        f"herramientas={len(catalogo)} disparadores={disparadores or 'sin declarar'} "
+        f"crear={desde or 'via tool'}"
+    )
 
 
 def auditar_voz() -> None:
@@ -361,8 +436,10 @@ def _voz() -> str:
         src = ins.getsource(vm.VoiceManager)
     except (OSError, TypeError):
         src = ""
-    return (f"clase={metodos[:8]} barge_in={'barge' in src.lower()} "
-            f"estados={[e for e in ('IDLE','LISTENING','THINKING','SPEAKING') if hasattr(vm, e)]}")
+    return (
+        f"clase={metodos[:8]} barge_in={'barge' in src.lower()} "
+        f"estados={[e for e in ('IDLE', 'LISTENING', 'THINKING', 'SPEAKING') if hasattr(vm, e)]}"
+    )
 
 
 def auditar_canales() -> None:
@@ -376,6 +453,7 @@ def _discord() -> str:
 
     tiene = bool(Config.DISCORD_BOT_TOKEN)
     import inspect as ins
+
     from integrations import discord_bridge as d
 
     src = ins.getsource(d)
@@ -390,11 +468,19 @@ def _ha() -> str:
     herramientas = []
     try:
         from tools import custom_tools as ct
-        herramientas = [n for n in dir(ct) if "ha" in n.lower()
-                        or "home" in n.lower() or "luz" in n.lower()
-                        or "light" in n.lower()][:5]
-    except Exception:  # noqa: BLE001
-        pass
+
+        herramientas = [
+            n
+            for n in dir(ct)
+            if "ha" in n.lower()
+            or "home" in n.lower()
+            or "luz" in n.lower()
+            or "light" in n.lower()
+        ][:5]
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "auditoria.py.modulo")
     return f"HA_URL={url or 'sin poner'} token={'si' if token else 'no'} herramientas={herramientas}"
 
 
@@ -411,11 +497,16 @@ def _docker() -> str:
     if not exe:
         return "el cliente docker NO esta instalado: no hay gestor (no se ofrece)"
     try:
-        r = subprocess.run([exe, "ps", "--format", "{{.Names}}"], capture_output=True,
-                           text=True, timeout=8)
+        r = subprocess.run(
+            [exe, "ps", "--format", "{{.Names}}"],
+            capture_output=True,
+            text=True,
+            timeout=8,
+            check=False,
+        )
         nombres = [n for n in r.stdout.splitlines() if n.strip()]
         return f"{len(nombres)} contenedores: {nombres[:5]}"
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return f"docker no responde: {type(exc).__name__}"
 
 
@@ -467,13 +558,21 @@ def _contexto_hoy() -> str:
 
     fuente = None
     for n in dir(main):
-        if n.startswith("_build_system_prompt") or n.startswith("handle_user_message"):
+        if n.startswith(("_build_system_prompt", "handle_user_message")):
             fuente = getattr(main, n)
             break
     src = ins.getsource(fuente) if fuente else ""
-    marcas = {m: src.count(m) for m in
-              ("semantic_memory", "para_el_prompt", "get_recent_messages",
-               "search_docs", "contexto_para_modelo", "RECALL_ENABLED")}
+    marcas = {
+        m: src.count(m)
+        for m in (
+            "semantic_memory",
+            "para_el_prompt",
+            "get_recent_messages",
+            "search_docs",
+            "contexto_para_modelo",
+            "RECALL_ENABLED",
+        )
+    }
     return f"lineas={len(src.splitlines())} piezas={marcas}"
 
 
@@ -490,8 +589,10 @@ def _front() -> str:
     ids_html = set(re.findall(r'id="([^"]+)"', html))
     ids_js = set(re.findall(r"\$\('([^']+)'\)", js))
     vistas = len(set(re.findall(r'data-vista="([a-z]+)"', html)))
-    return (f"ficheros={ficheros} vistas={vistas} "
-            f"ids_faltantes={sorted(ids_js - ids_html) or 'ninguno'}")
+    return (
+        f"ficheros={ficheros} vistas={vistas} "
+        f"ids_faltantes={sorted(ids_js - ids_html) or 'ninguno'}"
+    )
 
 
 def auditar_seguridad() -> None:
@@ -511,12 +612,12 @@ def _auth() -> str:
 
 
 def _sin_claves() -> str:
-    from ai_gateway import routes as ar
-
     import inspect as ins
 
+    from ai_gateway import routes as ar
+
     src = ins.getsource(ar)
-    devuelve_clave = bool(re.search(r'return.*GROQ_API_KEY', src))
+    devuelve_clave = bool(re.search(r"return.*GROQ_API_KEY", src))
     return f"alguna ruta devuelve la clave: {devuelve_clave}"
 
 
@@ -526,9 +627,11 @@ def auditar_pruebas() -> None:
 
 
 def _pruebas() -> str:
-    suites = {"test_ciclo.py": BRAIN / "orchestrator" / "test_ciclo.py",
-              "test_cmd.py": BRAIN / "command" / "test_cmd.py",
-              "test_ai.py": BRAIN / "ai_gateway" / "test_ai.py"}
+    suites = {
+        "test_ciclo.py": BRAIN / "orchestrator" / "test_ciclo.py",
+        "test_cmd.py": BRAIN / "command" / "test_cmd.py",
+        "test_ai.py": BRAIN / "ai_gateway" / "test_ai.py",
+    }
     return ", ".join(f"{k}={'si' if v.is_file() else 'NO'}" for k, v in suites.items())
 
 
@@ -537,14 +640,29 @@ def main() -> int:
     print("AUDITORIA REAL DE JARVIS · se ejecuta, no se supone")
     print(f"datos de la auditoria: {os.environ['JARVIS_DATA_DIR']}")
     inicio = time.time()
-    for fn in (auditar_nucleo, auditar_permisos, auditar_memoria, auditar_ia,
-               auditar_misiones, auditar_recuperacion, auditar_automatizaciones,
-               auditar_voz, auditar_canales, auditar_docker, auditar_centro_comando,
-               auditar_contexto, auditar_frontend, auditar_seguridad, auditar_pruebas):
+    for fn in (
+        auditar_nucleo,
+        auditar_permisos,
+        auditar_memoria,
+        auditar_ia,
+        auditar_misiones,
+        auditar_recuperacion,
+        auditar_automatizaciones,
+        auditar_voz,
+        auditar_canales,
+        auditar_docker,
+        auditar_centro_comando,
+        auditar_contexto,
+        auditar_frontend,
+        auditar_seguridad,
+        auditar_pruebas,
+    ):
         try:
             fn()
-        except Exception:  # noqa: BLE001
-            anota(fn.__name__, "el bloque entero", "ROTO", traceback.format_exc()[-200:])
+        except Exception:
+            anota(
+                fn.__name__, "el bloque entero", "ROTO", traceback.format_exc()[-200:]
+            )
     print(f"\n({time.time() - inicio:.1f} s)")
     cuentas = {}
     for r in resultados:

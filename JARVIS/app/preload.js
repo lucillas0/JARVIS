@@ -44,16 +44,21 @@ contextBridge.exposeInMainWorld('jarvisNet', {
 // aparte y con otro nombre para que quede claro que es lo mismo y no dos
 // permisos distintos.
 contextBridge.exposeInMainWorld('jarvisNotchNet', {
+  token: () => ipcRenderer.invoke('jarvis:token'),
   query: () => ipcRenderer.invoke('jarvis:token-query'),
 });
 
 contextBridge.exposeInMainWorld('jarvisSetupAPI', {
   retry: () => ipcRenderer.invoke('setup:retry'),
   quit: () => ipcRenderer.invoke('app:quit'),
+  saveConfig: (payload) => ipcRenderer.invoke('setup:save-config', payload),
+  skipConfig: (payload) => ipcRenderer.invoke('setup:skip-config', payload),
+  open: () => ipcRenderer.invoke('setup:open'),
   onProgress: (callback) => subscribe('setup:progress', callback),
 });
 
 contextBridge.exposeInMainWorld('overlayAPI', {
+  onBoot: (callback) => subscribe('overlay:boot', callback),
   close: () => ipcRenderer.invoke('overlay:close'),
   main: () => ipcRenderer.invoke('overlay:main'),
   getApps: () => ipcRenderer.invoke('overlay:apps'),
@@ -76,6 +81,7 @@ contextBridge.exposeInMainWorld('jarvisNotchAPI', {
   hide: () => ipcRenderer.invoke('notch:hide'),
   openMain: () => ipcRenderer.invoke('notch:main'),
   restore: () => ipcRenderer.invoke('notch:restore'),
+  openBoard: () => ipcRenderer.invoke('notch:open-board'),
   open: () => ipcRenderer.invoke('notch:open'),
   openExternal: (url) => ipcRenderer.invoke('notch:external', url),
   // El notch llama a estos cuatro y el puente no los tenia. Con '?.' no

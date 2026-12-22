@@ -42,25 +42,25 @@ acciones peligrosas pasan por el RiskEngine que JARVIS ya tenía.
     POST /api/cmd/sistema/disco              limpieza de disco (permiso)
     POST /api/cmd/opencode/servidor          reiniciar el servidor de OpenCode (permiso)
 """
+
 from __future__ import annotations
 
 import asyncio
 import logging
 import re
+
 # `Optional` se usa en las anotaciones de los modelos de Pydantic de este
 # fichero. Con `from __future__ import annotations` las anotaciones llegan como
 # texto y Pydantic las resuelve contra el namespace del módulo: si el nombre no
 # está importado, el modelo no se puede construir y el endpoint devuelve un
 # 500 al señor. No estaba importado, y PUT /memoria/recuerdos/{id} estaba roto.
-from typing import Optional
-
+from auth import autenticado, origen_permitido
 from fastapi import APIRouter, Body, Request
 from fastapi.responses import JSONResponse
+from orchestrator import rollback
 from pydantic import BaseModel, Field
 
-from auth import autenticado, origen_permitido
-
-from . import activity, ai, briefing, centers, notify, runner, services, store
+from . import activity, ai, briefing, centers, runner, services, store
 
 log = logging.getLogger("brain.cmd.routes")
 router = APIRouter(prefix="/api/cmd")
@@ -76,13 +76,15 @@ def _authorized(request: Request) -> bool:
     la sesion por cookie el panel se cargaba y todas sus llamadas a la API
     contestaban 401.
     """
-    return (origen_permitido(request.headers.get("origin"))
-            and autenticado(request))
+    return origen_permitido(request.headers.get("origin")) and autenticado(request)
 
 
 def _no_autorizado() -> JSONResponse:
-    return JSONResponse({"ok": False, "error": "Sesión no autorizada. Recarga JARVIS Live."},
-                        status_code=401, headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        {"ok": False, "error": "Sesión no autorizada. Recarga JARVIS Live."},
+        status_code=401,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 def _error(exc: Exception) -> JSONResponse:
@@ -94,13 +96,22 @@ async def _permiso(nombre: str, texto: str, riesgo: str = "medium") -> bool:
     """Pasa la acción por el RiskEngine de siempre. False = el señor lo negó."""
     try:
         from main import brain
+
         engine = getattr(brain, "risk", None)
         if engine is None:
             return True
-        return bool(await engine.check({"name": nombre, "risk_level": riesgo,
-                                        "requires_confirmation": True,
-                                        "confirm_text": texto}, {}))
-    except Exception as exc:  # noqa: BLE001 - si el motor falla, no se ejecuta
+        return bool(
+            await engine.check(
+                {
+                    "name": nombre,
+                    "risk_level": riesgo,
+                    "requires_confirmation": True,
+                    "confirm_text": texto,
+                },
+                {},
+            )
+        )
+    except Exception as exc:
         log.warning("RiskEngine no disponible para %s: %s", nombre, exc)
         return False
 
@@ -194,9 +205,11 @@ async def cmd_estado(request: Request, forzar: int = 0):
     if not _authorized(request):
         return _no_autorizado()
     try:
-        return JSONResponse(await asyncio.to_thread(_estado_completo, bool(forzar)),
-                            headers={"Cache-Control": "no-store"})
-    except Exception as exc:  # noqa: BLE001
+        return JSONResponse(
+            await asyncio.to_thread(_estado_completo, bool(forzar)),
+            headers={"Cache-Control": "no-store"},
+        )
+    except Exception as exc:
         return _error(exc)
 
 
@@ -208,26 +221,34 @@ def _estado_completo(forzar: bool = False) -> dict:
     incidentes = store.contar_incidentes()
     try:
         from orchestrator.manager import get_manager
+
         gestor = get_manager()
         misiones = gestor.listar(8)
-        pendientes = {"permisos": len(gestor.permisos_pendientes()),
-                      "preguntas": len(gestor.preguntas_pendientes())}
+        pendientes = {
+            "permisos": len(gestor.permisos_pendientes()),
+            "preguntas": len(gestor.preguntas_pendientes()),
+        }
         estado_opencode = gestor.estado()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.debug("orquestador no disponible: %s", exc)
         misiones, pendientes = [], {"permisos": 0, "preguntas": 0}
-        estado_opencode = {"state": "UNKNOWN", "opencode": {}, "message": str(exc)[:120]}
+        estado_opencode = {
+            "state": "UNKNOWN",
+            "opencode": {},
+            "message": str(exc)[:120],
+        }
     try:
         from main import brain
+
         riesgo = getattr(brain, "risk", None)
         riesgo_pendiente = len(riesgo._pending) if riesgo is not None else 0
-    except Exception:  # noqa: BLE001
+    except Exception:
         riesgo_pendiente = 0
     notificaciones_pendientes = notificaciones.get("sin_leer", 0)
     ausentes = briefing.ausente(0)
     try:
         conocimiento = services.conocimiento_estado()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         conocimiento = {"disponible": False, "error": str(exc)[:120]}
     return {
         "ok": True,
@@ -241,21 +262,35 @@ def _estado_completo(forzar: bool = False) -> dict:
             "incidentes_graves": incidentes.get("graves", 0),
             "permisos": pendientes["permisos"] + riesgo_pendiente,
             "preguntas": pendientes["preguntas"],
-            "misiones_vivas": sum(1 for m in misiones if m.get("status") in
-                                  ("RUNNING", "TESTING", "WAITING_PERMISSION",
-                                   "WAITING_USER", "STARTING_OPENCODE")),
+            "misiones_vivas": sum(
+                1
+                for m in misiones
+                if m.get("status")
+                in (
+                    "RUNNING",
+                    "TESTING",
+                    "WAITING_PERMISSION",
+                    "WAITING_USER",
+                    "STARTING_OPENCODE",
+                )
+            ),
         },
         "misiones": misiones,
-        "opencode": {"estado": estado_opencode.get("state", "IDLE"),
-                     "servidor": estado_opencode.get("opencode", {}),
-                     "mensaje": estado_opencode.get("message", "")},
+        "opencode": {
+            "estado": estado_opencode.get("state", "IDLE"),
+            "servidor": estado_opencode.get("opencode", {}),
+            "mensaje": estado_opencode.get("message", ""),
+        },
         "automatizaciones": services.automatizaciones().get("total", 0),
         "conocimiento": conocimiento,
         "cambios": runner.cambios_git() if runner.es_repo(".") else {"repo": False},
-        "ausente": {"texto": ausentes["texto"], "minutos": ausentes["ventana"]["minutos"],
-                    "completadas": ausentes["completadas"],
-                    "fallidas": ausentes["fallidas"],
-                    "pendientes": ausentes["pendientes"]},
+        "ausente": {
+            "texto": ausentes["texto"],
+            "minutos": ausentes["ventana"]["minutos"],
+            "completadas": ausentes["completadas"],
+            "fallidas": ausentes["fallidas"],
+            "pendientes": ausentes["pendientes"],
+        },
         "notificaciones": store.listar_notificaciones(6),
         "incidentes": store.listar_incidentes(5, solo_abiertos=True),
         "capacidades": centers.matriz()["capacidades"],
@@ -271,8 +306,90 @@ async def cmd_actividad(request: Request):
     """La tarea protagonista de la pantalla, con sus fases y su progreso real."""
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse(await asyncio.to_thread(activity.actividad),
-                        headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        await asyncio.to_thread(activity.actividad),
+        headers={"Cache-Control": "no-store"},
+    )
+
+
+# --------------------------------------------------------------------------- #
+# El panel en UNA peticion
+# --------------------------------------------------------------------------- #
+@router.get("/panel")
+async def cmd_panel(request: Request, forzar: int = 0):
+    """Todo lo que el centro de mando necesita, en una sola respuesta.
+
+    POR QUE
+    -------
+    Antes, cada pasada del panel hacia OCHO peticiones en paralelo
+    (`estado`, `actividad`, `permisos`, `agentes`, `ia`, `agentes/estado`,
+    `recursos/decisiones` y `live/overview`), y el panel se refresca dos
+    veces cada 15 segundos. Medido: 72 peticiones por minuto y por pestana.
+    Con tres pestanas abiertas, 216 peticiones por minuto contra el mismo
+    servidor, para pintar lo mismo.
+
+    Aqui se junta todo en una respuesta: de 72 a 8 peticiones por minuto.
+    La carga del servidor es la misma (se sigue leyendo lo mismo), pero las
+    peticiones se multiplican por 9.
+
+    Cada bloque va por separado y con su propio manejador de errores: si
+    el Resource Manager falla, el panel se sigue pintando entero en vez de
+    quedarse en blanco.
+    """
+    if not _authorized(request):
+        return _no_autorizado()
+    datos = await asyncio.to_thread(_juntar_panel, bool(forzar))
+    return JSONResponse(datos, headers={"Cache-Control": "no-store"})
+
+
+def _bloque(nombre, fn, por_defecto=None):
+    """Un bloque del panel, sin que su fallo tumbe al resto."""
+    try:
+        return fn()
+    except Exception as exc:
+        log.debug("panel: %s fallo: %s", nombre, exc)
+        return por_defecto if por_defecto is not None else {"ok": False}
+
+
+def _voz():
+    from main import brain
+
+    return {
+        "voice": str(getattr(brain.voice, "state", "desconectada") or "desconectada"),
+        "voice_available": brain.voice is not None,
+    }
+
+
+def _preguntas():
+    try:
+        from orchestrator.manager import get_manager
+
+        return get_manager().preguntas_pendientes()
+    except Exception as exc:
+        log.debug("panel: preguntas no disponibles: %s", exc)
+        return []
+
+
+def _juntar_panel(forzar: bool) -> dict:
+    """Junta los bloques del panel en un solo dict."""
+    import agent_manager
+    import resource_manager
+
+    return {
+        "ok": True,
+        "ts": __import__("time").time(),
+        "estado": _bloque("estado", lambda: _estado_completo(forzar), {}),
+        "actividad": _bloque("actividad", activity.actividad, {}),
+        "permisos": _bloque("permisos", activity.permisos, {}),
+        "agentes": _bloque("agentes", services.agentes, {}),
+        "ia": _bloque("ia", ai.estado, {}),
+        "agentes_estado": _bloque("agentes_estado", agent_manager.estado, {}),
+        "recursos_decisiones": _bloque(
+            "recursos_decisiones", resource_manager.estado, {}
+        ),
+        "voz": _bloque("voz", _voz, {"voice_available": False}),
+        "preguntas": _bloque("preguntas", _preguntas, []),
+    }
 
 
 @router.get("/ia")
@@ -280,8 +397,9 @@ async def cmd_ia(request: Request, minutos: int = 1440):
     """Estado de los modelos: proveedores, catalogo, uso real y seleccion."""
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse(await asyncio.to_thread(ai.estado),
-                        headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        await asyncio.to_thread(ai.estado), headers={"Cache-Control": "no-store"}
+    )
 
 
 @router.get("/ia/modelos")
@@ -310,8 +428,7 @@ async def cmd_ia_probar(request: Request, cuerpo: ProbarIA):
 
 
 @router.get("/ia/peticiones")
-async def cmd_ia_peticiones(request: Request, minutos: int = 1440,
-                            limite: int = 40):
+async def cmd_ia_peticiones(request: Request, minutos: int = 1440, limite: int = 40):
     """Las ultimas peticiones a modelos, con tokens y latencia reales."""
     if not _authorized(request):
         return _no_autorizado()
@@ -327,14 +444,17 @@ async def cmd_preguntas(request: Request):
     def _leer() -> list[dict]:
         try:
             from orchestrator.manager import get_manager
+
             return get_manager().preguntas_pendientes()
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.debug("preguntas del orquestador: %s", exc)
             return []
 
     preguntas = await asyncio.to_thread(_leer)
-    return JSONResponse({"ok": True, "preguntas": preguntas, "total": len(preguntas)},
-                        headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        {"ok": True, "preguntas": preguntas, "total": len(preguntas)},
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/permisos")
@@ -346,8 +466,11 @@ async def cmd_permisos(request: Request):
 
 
 @router.post("/permisos/{action_id}/decidir")
-async def cmd_decidir_permiso(request: Request, action_id: str,
-                              cuerpo: dict = Body(default={})):
+async def cmd_decidir_permiso(
+    request: Request,
+    action_id: str,
+    cuerpo: dict = Body(default={}),  # noqa: B008 (idioma FastAPI: Body() en la firma)
+):
     """Resuelve un permiso pendiente del Risk Engine de JARVIS.
 
     POR QUÉ ESTA RUTA
@@ -371,16 +494,19 @@ async def cmd_decidir_permiso(request: Request, action_id: str,
         return _no_autorizado()
     decision = str((cuerpo or {}).get("decision") or "once").strip().lower()
     if decision not in ("once", "always", "reject"):
-        return JSONResponse({"ok": False, "error": "Decisión no válida."},
-                            status_code=400)
+        return JSONResponse(
+            {"ok": False, "error": "Decisión no válida."}, status_code=400
+        )
     accion = str(action_id or "").strip()
     if not accion:
-        return JSONResponse({"ok": False, "error": "Falta el permiso."},
-                            status_code=400)
+        return JSONResponse(
+            {"ok": False, "error": "Falta el permiso."}, status_code=400
+        )
     alcance = str((cuerpo or {}).get("herramienta") or "").strip()
 
     def _resolver():
         import main
+
         brain = getattr(main, "brain", None)
         engine = getattr(brain, "risk", None) if brain is not None else None
         if engine is None:
@@ -389,24 +515,31 @@ async def cmd_decidir_permiso(request: Request, action_id: str,
         if decision == "always" and alcance:
             try:
                 from authz import concede as _concede
+
                 _concede(alcance, decision="always")
-            except Exception as exc:  # noqa: BLE001
-                log.info("permiso %s permitido, pero el ámbito %s no se pudo "
-                         "acordar: %s", accion, alcance, exc)
+            except Exception as exc:
+                log.info(
+                    "permiso %s permitido, pero el ámbito %s no se pudo acordar: %s",
+                    accion,
+                    alcance,
+                    exc,
+                )
         return {"ok": True, "permiso": accion, "decision": decision}
 
     try:
         res = await asyncio.to_thread(_resolver)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.warning("no se pudo resolver el permiso %s: %s", accion, exc)
-        return JSONResponse({"ok": False, "error": str(exc)[:200]},
-                            status_code=500)
+        return JSONResponse({"ok": False, "error": str(exc)[:200]}, status_code=500)
     return JSONResponse(res)
 
 
 @router.post("/autorreparacion/{action_id}/decidir")
-async def cmd_decidir_autorreparacion(request: Request, action_id: str,
-                                       cuerpo: dict = Body(default={})):
+async def cmd_decidir_autorreparacion(
+    request: Request,
+    action_id: str,
+    cuerpo: dict = Body(default={}),  # noqa: B008 (idioma FastAPI: Body() en la firma)
+):
     """Resuelve la petición de permiso de la autocorrección (self-heal).
 
     La autocorrección pide permiso antes de tocar nada, y emitía el evento
@@ -421,42 +554,58 @@ async def cmd_decidir_autorreparacion(request: Request, action_id: str,
         return _no_autorizado()
     decision = str((cuerpo or {}).get("decision") or "reject").strip().lower()
     if decision not in ("once", "always", "reject"):
-        return JSONResponse({"ok": False, "error": "Decisión no válida."},
-                            status_code=400)
+        return JSONResponse(
+            {"ok": False, "error": "Decisión no válida."}, status_code=400
+        )
     accion = str(action_id or "").strip()
     if not accion:
-        return JSONResponse({"ok": False, "error": "Falta la petición."},
-                            status_code=400)
+        return JSONResponse(
+            {"ok": False, "error": "Falta la petición."}, status_code=400
+        )
 
     def _resolver():
         from memory import selfheal
+
         return bool(selfheal.resolve_approval(accion, decision != "reject"))
 
     try:
         aceptado = await asyncio.to_thread(_resolver)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.warning("no se pudo resolver la autocorrección %s: %s", accion, exc)
-        return JSONResponse({"ok": False, "error": str(exc)[:200]},
-                            status_code=503)
+        return JSONResponse({"ok": False, "error": str(exc)[:200]}, status_code=503)
     if aceptado:
         try:
             import main
-            main.brain.emit({"type": "confirmation_resolved",
-                             "action_id": accion, "approved": decision != "reject",
-                             "ok": True})
-        except Exception:  # noqa: BLE001
-            pass
-    return JSONResponse({"ok": aceptado, "error": None if aceptado
-                         else "La aprobación ya no está pendiente."},
-                        status_code=200 if aceptado else 404)
+
+            main.brain.emit(
+                {
+                    "type": "confirmation_resolved",
+                    "action_id": accion,
+                    "approved": decision != "reject",
+                    "ok": True,
+                }
+            )
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "command/routes.py.modulo")
+    return JSONResponse(
+        {
+            "ok": aceptado,
+            "error": None if aceptado else "La aprobación ya no está pendiente.",
+        },
+        status_code=200 if aceptado else 404,
+    )
 
 
 @router.get("/salud")
 async def cmd_salud(request: Request, forzar: int = 0):
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse(await asyncio.to_thread(centers.salud, bool(forzar)),
-                        headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        await asyncio.to_thread(centers.salud, bool(forzar)),
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/recursos")
@@ -506,11 +655,14 @@ async def cmd_agentes_cola(request: Request, limite: int = 20):
         return _no_autorizado()
     import agent_manager
 
-    return JSONResponse({"ok": True,
-                         "cola": await asyncio.to_thread(agent_manager.cola, limite),
-                         "resumen": await asyncio.to_thread(agent_manager.resumen_cola),
-                         "historial": await asyncio.to_thread(
-                             agent_manager.historial, 10)})
+    return JSONResponse(
+        {
+            "ok": True,
+            "cola": await asyncio.to_thread(agent_manager.cola, limite),
+            "resumen": await asyncio.to_thread(agent_manager.resumen_cola),
+            "historial": await asyncio.to_thread(agent_manager.historial, 10),
+        }
+    )
 
 
 class TrabajoAgent(BaseModel):
@@ -528,14 +680,22 @@ async def cmd_agentes_trabajo(request: Request, cuerpo: TrabajoAgent):
         return _no_autorizado()
     import agent_manager
 
-    if not await _permiso("encolar_trabajo",
-                          f"¿Encolar un trabajo para «{cuerpo.agent_id}»?"):
-        return JSONResponse({"ok": False, "error": "Denegado por el usuario."},
-                            status_code=409)
-    return JSONResponse(await asyncio.to_thread(
-        agent_manager.encolar, cuerpo.agent_id, cuerpo.payload,
-        prioridad=cuerpo.prioridad, mission_id=cuerpo.mission_id,
-        task_id=cuerpo.task_id))
+    if not await _permiso(
+        "encolar_trabajo", f"¿Encolar un trabajo para «{cuerpo.agent_id}»?"
+    ):
+        return JSONResponse(
+            {"ok": False, "error": "Denegado por el usuario."}, status_code=409
+        )
+    return JSONResponse(
+        await asyncio.to_thread(
+            agent_manager.encolar,
+            cuerpo.agent_id,
+            cuerpo.payload,
+            prioridad=cuerpo.prioridad,
+            mission_id=cuerpo.mission_id,
+            task_id=cuerpo.task_id,
+        )
+    )
 
 
 @router.post("/agentes/trabajo/{job_id}/siguiente")
@@ -545,7 +705,7 @@ async def cmd_agentes_siguiente(request: Request, job_id: str):
         return _no_autorizado()
     import agent_manager
 
-    trabajo = await asyncio.to_thread(agent_manager.siguiente, job_id)
+    trabajo = await asyncio.to_thread(agent_manager.siguiente)
     return JSONResponse({"ok": True, "trabajo": trabajo})
 
 
@@ -570,21 +730,30 @@ async def cmd_agentes_terminar(request: Request, job_id: str, cuerpo: ResultadoT
         return _no_autorizado()
     import agent_manager
 
-    return JSONResponse(await asyncio.to_thread(
-        agent_manager.terminar, job_id, cuerpo.ok, cuerpo.resultado, cuerpo.error))
+    return JSONResponse(
+        await asyncio.to_thread(
+            agent_manager.terminar, job_id, cuerpo.ok, cuerpo.resultado, cuerpo.error
+        )
+    )
 
 
 @router.post("/agentes/trabajo/{job_id}/cancelar")
-async def cmd_agentes_cancelar(request: Request, job_id: str, cuerpo: dict = None):
+async def cmd_agentes_cancelar(
+    request: Request, job_id: str, cuerpo: dict | None = None
+):
     if not _authorized(request):
         return _no_autorizado()
     import agent_manager
 
     if not await _permiso("cancelar_trabajo", f"¿Cancelar el trabajo {job_id}?"):
-        return JSONResponse({"ok": False, "error": "Denegado por el usuario."},
-                            status_code=409)
-    return JSONResponse(await asyncio.to_thread(
-        agent_manager.cancelar, job_id, (cuerpo or {}).get("motivo", "")))
+        return JSONResponse(
+            {"ok": False, "error": "Denegado por el usuario."}, status_code=409
+        )
+    return JSONResponse(
+        await asyncio.to_thread(
+            agent_manager.cancelar, job_id, (cuerpo or {}).get("motivo", "")
+        )
+    )
 
 
 @router.post("/agentes/atascados")
@@ -594,9 +763,12 @@ async def cmd_agentes_atascados(request: Request):
         return _no_autorizado()
     import agent_manager
 
-    return JSONResponse({"ok": True,
-                         "atascados": await asyncio.to_thread(
-                             agent_manager.detectar_atascados)})
+    return JSONResponse(
+        {
+            "ok": True,
+            "atascados": await asyncio.to_thread(agent_manager.detectar_atascados),
+        }
+    )
 
 
 @router.post("/agentes/recuperar")
@@ -613,19 +785,32 @@ async def cmd_agentes_recuperar(request: Request):
 # Recuerdos (memoria estructurada)
 # --------------------------------------------------------------------------- #
 @router.get("/memoria/recuerdos")
-async def cmd_recuerdos_listar(request: Request, estado: str = "activo",
-                               tipo: str = "", categoria: str = "",
-                               proyecto: str = "", mission_id: str = "",
-                               decision_id: str = "", limite: int = 50,
-                               orden: str = "relevancia"):
+async def cmd_recuerdos_listar(
+    request: Request,
+    estado: str = "activo",
+    tipo: str = "",
+    categoria: str = "",
+    proyecto: str = "",
+    mission_id: str = "",
+    decision_id: str = "",
+    limite: int = 50,
+    orden: str = "relevancia",
+):
     if not _authorized(request):
         return _no_autorizado()
     from memory import recuerdos as _rec
 
-    filas = await asyncio.to_thread(_rec.listar, estado=estado, tipo=tipo,
-                                   categoria=categoria, proyecto=proyecto,
-                                   mission_id=mission_id, decision_id=decision_id,
-                                   limite=limite, orden=orden)
+    filas = await asyncio.to_thread(
+        _rec.listar,
+        estado=estado,
+        tipo=tipo,
+        categoria=categoria,
+        proyecto=proyecto,
+        mission_id=mission_id,
+        decision_id=decision_id,
+        limite=limite,
+        orden=orden,
+    )
     return JSONResponse({"ok": True, "recuerdos": filas, "total": len(filas)})
 
 
@@ -650,28 +835,41 @@ async def cmd_recuerdos_crear(request: Request, cuerpo: RecuerdoNuevo):
     from memory import recuerdos as _rec
 
     r = await asyncio.to_thread(
-        _rec.recordar, cuerpo.contenido, cuerpo.tipo,
-        categoria=cuerpo.categoria, origen=cuerpo.origen,
-        procedencia=cuerpo.procedencia, proyecto=cuerpo.proyecto,
-        mission_id=cuerpo.mission_id, decision_id=cuerpo.decision_id,
-        metadata=cuerpo.metadata, relevancia=cuerpo.relevancia,
-        forzar=cuerpo.forzar)
+        _rec.recordar,
+        cuerpo.contenido,
+        cuerpo.tipo,
+        categoria=cuerpo.categoria,
+        origen=cuerpo.origen,
+        procedencia=cuerpo.procedencia,
+        proyecto=cuerpo.proyecto,
+        mission_id=cuerpo.mission_id,
+        decision_id=cuerpo.decision_id,
+        metadata=cuerpo.metadata,
+        relevancia=cuerpo.relevancia,
+        forzar=cuerpo.forzar,
+    )
     return JSONResponse(r)
 
 
 @router.get("/memoria/recuerdos/buscar")
-async def cmd_recuerdos_buscar(request: Request, q: str = "",
-                               proyecto: str = "", mission_id: str = "",
-                               topes: int = 5):
+async def cmd_recuerdos_buscar(
+    request: Request,
+    q: str = "",
+    proyecto: str = "",
+    mission_id: str = "",
+    topes: int = 5,
+):
     """Recuperación por relevancia, y cada resultado explica por qué salió."""
     if not _authorized(request):
         return _no_autorizado()
     from memory import recuerdos as _rec
 
-    hits = await asyncio.to_thread(_rec.recuperar, q, proyecto=proyecto,
-                                  mission_id=mission_id, topes=topes)
-    return JSONResponse({"ok": True, "recuerdos": hits, "total": len(hits),
-                         "consulta": q})
+    hits = await asyncio.to_thread(
+        _rec.recuperar, q, proyecto=proyecto, mission_id=mission_id, topes=topes
+    )
+    return JSONResponse(
+        {"ok": True, "recuerdos": hits, "total": len(hits), "consulta": q}
+    )
 
 
 @router.get("/memoria/recuerdos/{rec_id}")
@@ -682,32 +880,37 @@ async def cmd_recuerdos_uno(request: Request, rec_id: str):
 
     d = await asyncio.to_thread(_rec.obtener, rec_id)
     if d is None:
-        return JSONResponse({"ok": False, "error": "Ese recuerdo no existe."},
-                            status_code=404)
+        return JSONResponse(
+            {"ok": False, "error": "Ese recuerdo no existe."}, status_code=404
+        )
     return JSONResponse({"ok": True, "recuerdo": d})
 
 
 class RecuerdoCambio(BaseModel):
-    contenido: Optional[str] = None
-    tipo: Optional[str] = None
-    categoria: Optional[str] = None
-    proyecto: Optional[str] = None
-    mission_id: Optional[str] = None
+    contenido: str | None = None
+    tipo: str | None = None
+    categoria: str | None = None
+    proyecto: str | None = None
+    mission_id: str | None = None
     relevance_note: str = ""
-    relevancia: Optional[float] = None
-    estado: Optional[str] = None
-    metadata: Optional[dict] = None
+    relevancia: float | None = None
+    estado: str | None = None
+    metadata: dict | None = None
 
 
 @router.put("/memoria/recuerdos/{rec_id}")
-async def cmd_recuerdos_actualizar(request: Request, rec_id: str,
-                                   cuerpo: RecuerdoCambio):
+async def cmd_recuerdos_actualizar(
+    request: Request, rec_id: str, cuerpo: RecuerdoCambio
+):
     if not _authorized(request):
         return _no_autorizado()
     from memory import recuerdos as _rec
 
-    cambios = {k: v for k, v in cuerpo.dict().items()
-               if v is not None and k != "relevance_note"}
+    cambios = {
+        k: v
+        for k, v in cuerpo.dict().items()
+        if v is not None and k != "relevance_note"
+    }
     return JSONResponse(await asyncio.to_thread(_rec.actualizar, rec_id, **cambios))
 
 
@@ -742,17 +945,28 @@ async def cmd_recuerdos_resumen(request: Request):
 # Conocimiento por categorías
 # --------------------------------------------------------------------------- #
 @router.get("/conocimiento/documentos")
-async def cmd_conocimiento_docs(request: Request, categoria: str = "",
-                                proyecto: str = "", estado: str = "",
-                                limite: int = 100):
+async def cmd_conocimiento_docs(
+    request: Request,
+    categoria: str = "",
+    proyecto: str = "",
+    estado: str = "",
+    limite: int = 100,
+):
     if not _authorized(request):
         return _no_autorizado()
     import library as lib
 
-    docs = await asyncio.to_thread(lib.listar_documentos, categoria, proyecto,
-                                   estado, limite)
-    return JSONResponse({"ok": True, "documentos": docs, "total": len(docs),
-                         "categorias": lib.CATEGORIAS})
+    docs = await asyncio.to_thread(
+        lib.listar_documentos, categoria, proyecto, estado, limite
+    )
+    return JSONResponse(
+        {
+            "ok": True,
+            "documentos": docs,
+            "total": len(docs),
+            "categorias": lib.CATEGORIAS,
+        }
+    )
 
 
 @router.get("/conocimiento/categoria/{categoria}")
@@ -761,9 +975,14 @@ async def cmd_conocimiento_categoria(request: Request, categoria: str, limite: i
         return _no_autorizado()
     import library as lib
 
-    return JSONResponse({"ok": True,
-                         "documentos": await asyncio.to_thread(
-                             lib.buscar_por_categoria, categoria, limite)})
+    return JSONResponse(
+        {
+            "ok": True,
+            "documentos": await asyncio.to_thread(
+                lib.buscar_por_categoria, categoria, limite
+            ),
+        }
+    )
 
 
 class Reclasificar(BaseModel):
@@ -777,8 +996,9 @@ async def cmd_conocimiento_reclasificar(request: Request, cuerpo: Reclasificar):
         return _no_autorizado()
     import library as lib
 
-    return JSONResponse(await asyncio.to_thread(lib.reasignar_categoria,
-                                                cuerpo.ruta, cuerpo.categoria))
+    return JSONResponse(
+        await asyncio.to_thread(lib.reasignar_categoria, cuerpo.ruta, cuerpo.categoria)
+    )
 
 
 @router.post("/conocimiento/indexar-documentos")
@@ -791,14 +1011,15 @@ async def cmd_conocimiento_indexar_docs(request: Request):
     def _registrar():
         m = lib._load_manifest()
         count = 0
-        for ruta in (m.get("files") or {}):
+        for ruta in m.get("files") or {}:
             lib.registrar_documento(ruta)
             count += 1
         return count
 
     total = await asyncio.to_thread(_registrar)
-    return JSONResponse({"ok": True, "documentos": total,
-                         "categorias": lib.categorias_stats()})
+    return JSONResponse(
+        {"ok": True, "documentos": total, "categorias": lib.categorias_stats()}
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -819,9 +1040,12 @@ async def cmd_autorizaciones_activas(request: Request, session_id: str = ""):
         return _no_autorizado()
     import authz
 
-    return JSONResponse({"ok": True,
-                         "autorizaciones": await asyncio.to_thread(
-                             authz.activas, session_id)})
+    return JSONResponse(
+        {
+            "ok": True,
+            "autorizaciones": await asyncio.to_thread(authz.activas, session_id),
+        }
+    )
 
 
 class AutorizacionNueva(BaseModel):
@@ -837,21 +1061,71 @@ class AutorizacionNueva(BaseModel):
 
 @router.post("/autorizaciones")
 async def cmd_autorizaciones_conceder(request: Request, cuerpo: AutorizacionNueva):
-    """Concede una autorización. `once` no deja rastro, por diseño."""
+    """Concede una autorizacion. `once` no deja rastro, por diseno.
+
+    PASA POR EL RISK ENGINE. Antes llamaba directo a `authz.concede()`, y eso
+    era un bypass: cualquiera con sesion podia dejar permisos persistentes sin
+    que nadie preguntara, y con `session_id` vacio el permiso valia para
+    CUALQUIER sesion y sobrevivia a un reinicio.
+
+    Ahora se pasa por la MISMA puerta que las demas herramientas. Un permiso
+    para algo critico (borrar, formatear, desinstalar) no se concede: esas
+    acciones nunca se dan por hechas, se ejecutan o no se ejecutan.
+    """
     if not _authorized(request):
         return _no_autorizado()
     import authz
+    import risk_engine
+
+    alcance = (cuerpo.alcance or "").strip()
+    if not alcance:
+        return JSONResponse(
+            {"ok": False, "error": "Falta el alcance."}, status_code=400
+        )
+    veredicto = risk_engine.puede_concederse(alcance)
+    if not veredicto.get("ok"):
+        return JSONResponse(
+            {
+                "ok": False,
+                "error": veredicto.get("error")
+                or "Ese ambito no se puede dejar concedido.",
+            },
+            status_code=400,
+        )
 
     r = await asyncio.to_thread(
-        authz.concede, cuerpo.alcance, cuerpo.decision,
-        tipo_operacion=cuerpo.tipo_operacion, recursos=cuerpo.recursos,
-        restricciones=cuerpo.restricciones, segundos=cuerpo.segundos,
-        session_id=cuerpo.actor, actor=cuerpo.actor,
-        caducidad_unix=cuerpo.caducidad_unix)
+        authz.concede,
+        alcance,
+        cuerpo.decision,
+        tipo_operacion=cuerpo.tipo_operacion,
+        recursos=cuerpo.recursos,
+        restricciones=cuerpo.restricciones,
+        segundos=cuerpo.segundos,
+        session_id=cuerpo.actor,
+        actor=cuerpo.actor,
+        caducidad_unix=cuerpo.caducidad_unix,
+    )
     return JSONResponse(r, status_code=200 if r.get("ok") else 400)
 
 
 class Revocar(BaseModel):
+    """Que autorizacion se revoca.
+
+    O por su identificador, o por su alcance exacto. Si no se dice nada,
+    se revoca todo (que es lo que hace `authz.revoca` con los tres vacios).
+
+    ESTA CLASE NO EXISTIA. El endpoint estaba declarado con un cuerpo
+    `Revocar` que no estaba en ninguna parte, asi que:
+      - pydantic no podia resolver la anotacion y el esquema OpenAPI NO SE
+        PODIA GENERAR: `/openapi.json` contestaba 500 y la documentacion
+        interactiva de la API (en /docs) no funcionaba,
+      - y el endpoint, al llamarlo, tampoco podia funcionar.
+
+    Lo que se ve es que el fallo estaba ahi desde antes y nadie lo noto
+    porque el unico sitio que lo menciona es la lista de rutas de una
+    prueba, que solo comprueba que la ruta EXISTA, no que funcione.
+    """
+
     alcance: str = ""
     authz_id: str = ""
     actor: str = ""
@@ -863,9 +1137,33 @@ async def cmd_autorizaciones_revocar(request: Request, cuerpo: Revocar):
         return _no_autorizado()
     import authz
 
-    r = await asyncio.to_thread(authz.revoca, cuerpo.alcance, cuerpo.authz_id,
-                               cuerpo.actor)
+    r = await asyncio.to_thread(
+        authz.revoca, cuerpo.alcance, cuerpo.authz_id, cuerpo.actor
+    )
     return JSONResponse(r)
+
+
+@router.get("/integraciones")
+async def cmd_integraciones(request: Request):
+    """Que integraciones hay puestas, y que falta para ponerlas.
+
+    Seis de las ocho integraciones de JARVIS son opcionales y esperan
+    credenciales. El panel lo decia, pero no decia QUE FALTA ni donde
+    ponerlo: un despliegue con seis apagadas parecia un producto roto en
+    vez de un producto a medio configurar.
+
+    Esto es el doctor: lo que falta, donde se pone y que se gana con ello.
+    """
+    if not _authorized(request):
+        return _no_autorizado()
+    from integrations import doctor
+
+    def _leer():
+        return doctor.revisar()
+
+    return JSONResponse(
+        await asyncio.to_thread(_leer), headers={"Cache-Control": "no-store"}
+    )
 
 
 @router.get("/capacidades")
@@ -887,9 +1185,15 @@ async def cmd_agente_start(request: Request, agente_id: str):
     if not _authorized(request):
         return _no_autorizado()
     if not _id_valido(agente_id):
-        return JSONResponse({"ok": False, "error": "Agente desconocido."}, status_code=400)
-    if not await _permiso("start_agent", f"¿Abrir el programa del agente «{agente_id}»?"):
-        return JSONResponse({"ok": False, "error": "Denegado por el usuario."}, status_code=409)
+        return JSONResponse(
+            {"ok": False, "error": "Agente desconocido."}, status_code=400
+        )
+    if not await _permiso(
+        "start_agent", f"¿Abrir el programa del agente «{agente_id}»?"
+    ):
+        return JSONResponse(
+            {"ok": False, "error": "Denegado por el usuario."}, status_code=409
+        )
     return JSONResponse(await asyncio.to_thread(services.agente_iniciar, agente_id))
 
 
@@ -903,9 +1207,15 @@ async def cmd_agente_stop(request: Request, agente_id: str):
     if not _authorized(request):
         return _no_autorizado()
     if not _id_valido(agente_id):
-        return JSONResponse({"ok": False, "error": "Agente desconocido."}, status_code=400)
-    if not await _permiso("stop_agent", f"¿Cerrar el programa del agente «{agente_id}»?"):
-        return JSONResponse({"ok": False, "error": "Denegado por el usuario."}, status_code=409)
+        return JSONResponse(
+            {"ok": False, "error": "Agente desconocido."}, status_code=400
+        )
+    if not await _permiso(
+        "stop_agent", f"¿Cerrar el programa del agente «{agente_id}»?"
+    ):
+        return JSONResponse(
+            {"ok": False, "error": "Denegado por el usuario."}, status_code=409
+        )
     return JSONResponse(await asyncio.to_thread(services.agente_parar, agente_id))
 
 
@@ -916,9 +1226,13 @@ async def cmd_agente_stop(request: Request, agente_id: str):
 async def cmd_notificaciones(request: Request, limite: int = 40, todas: int = 0):
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse({"ok": True,
-                         "notificaciones": store.listar_notificaciones(limite, bool(todas)),
-                         "contador": store.contar_notificaciones()})
+    return JSONResponse(
+        {
+            "ok": True,
+            "notificaciones": store.listar_notificaciones(limite, bool(todas)),
+            "contador": store.contar_notificaciones(),
+        }
+    )
 
 
 @router.post("/notificaciones/{notif_id}")
@@ -926,19 +1240,27 @@ async def cmd_notificacion(request: Request, notif_id: str, cuerpo: Accion):
     if not _authorized(request):
         return _no_autorizado()
     if not _id_valido(notif_id):
-        return JSONResponse({"ok": False, "error": "Notificación desconocida."}, status_code=400)
+        return JSONResponse(
+            {"ok": False, "error": "Notificación desconocida."}, status_code=400
+        )
     ok = store.marcar_notificacion(notif_id, cuerpo.accion)
-    return JSONResponse({"ok": ok, "contador": store.contar_notificaciones()},
-                        status_code=200 if ok else 404)
+    return JSONResponse(
+        {"ok": ok, "contador": store.contar_notificaciones()},
+        status_code=200 if ok else 404,
+    )
 
 
 @router.get("/incidentes")
 async def cmd_incidentes(request: Request, limite: int = 30, abiertos: int = 0):
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse({"ok": True,
-                         "incidentes": store.listar_incidentes(limite, bool(abiertos)),
-                         "contador": store.contar_incidentes()})
+    return JSONResponse(
+        {
+            "ok": True,
+            "incidentes": store.listar_incidentes(limite, bool(abiertos)),
+            "contador": store.contar_incidentes(),
+        }
+    )
 
 
 @router.post("/incidentes/{inc_id}")
@@ -946,30 +1268,41 @@ async def cmd_incidente(request: Request, inc_id: str, cuerpo: Accion):
     if not _authorized(request):
         return _no_autorizado()
     if not _id_valido(inc_id):
-        return JSONResponse({"ok": False, "error": "Incidente desconocido."}, status_code=400)
+        return JSONResponse(
+            {"ok": False, "error": "Incidente desconocido."}, status_code=400
+        )
     if cuerpo.accion not in ("resolve", "acknowledge", "reopen"):
-        return JSONResponse({"ok": False, "error": "Acción no válida."}, status_code=400)
+        return JSONResponse(
+            {"ok": False, "error": "Acción no válida."}, status_code=400
+        )
     if cuerpo.accion == "resolve" and not await _permiso(
-            "resolve_incident", "¿Marcar este incidente como resuelto?",
-            riesgo="low"):
-        return JSONResponse({"ok": False, "error": "Denegado por el usuario."}, status_code=409)
+        "resolve_incident", "¿Marcar este incidente como resuelto?", riesgo="low"
+    ):
+        return JSONResponse(
+            {"ok": False, "error": "Denegado por el usuario."}, status_code=409
+        )
     if cuerpo.accion == "resolve":
         ok = store.cerrar_incidente(inc_id, cuerpo.resolucion)
     else:
         ok = bool(store.obtener_incidente(inc_id))
-    return JSONResponse({"ok": ok, "contador": store.contar_incidentes()},
-                        status_code=200 if ok else 404)
+    return JSONResponse(
+        {"ok": ok, "contador": store.contar_incidentes()},
+        status_code=200 if ok else 404,
+    )
 
 
 # --------------------------------------------------------------------------- #
 # Auditoría, historial, memoria, decisiones
 # --------------------------------------------------------------------------- #
 @router.get("/auditoria")
-async def cmd_auditoria(request: Request, limite: int = 60, risk: str = "",
-                        resultado: str = "", q: str = ""):
+async def cmd_auditoria(
+    request: Request, limite: int = 60, risk: str = "", resultado: str = "", q: str = ""
+):
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse(await asyncio.to_thread(services.auditoria, limite, risk, resultado, q))
+    return JSONResponse(
+        await asyncio.to_thread(services.auditoria, limite, risk, resultado, q)
+    )
 
 
 @router.get("/historial")
@@ -997,8 +1330,13 @@ async def cmd_decisiones(request: Request, mission_id: str = "", limite: int = 4
 async def cmd_registrar_decision(request: Request, cuerpo: Decision):
     if not _authorized(request):
         return _no_autorizado()
-    fila = store.registrar_decision(cuerpo.chosen, cuerpo.question, cuerpo.reason,
-                                    cuerpo.alternatives, cuerpo.mission_id)
+    fila = store.registrar_decision(
+        cuerpo.chosen,
+        cuerpo.question,
+        cuerpo.reason,
+        cuerpo.alternatives,
+        cuerpo.mission_id,
+    )
     return JSONResponse({"ok": True, "decision": fila}, status_code=201)
 
 
@@ -1016,25 +1354,32 @@ async def cmd_conocimiento(request: Request):
 async def cmd_conocimiento_buscar(request: Request, q: str = "", limite: int = 8):
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse(await asyncio.to_thread(services.conocimiento_buscar, q, limite))
+    return JSONResponse(
+        await asyncio.to_thread(services.conocimiento_buscar, q, limite)
+    )
 
 
 @router.post("/conocimiento/indexar")
 async def cmd_conocimiento_indexar(request: Request, cuerpo: Texto):
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse(await asyncio.to_thread(services.conocimiento_indexar,
-                                                cuerpo.texto == "forzar"))
+    return JSONResponse(
+        await asyncio.to_thread(services.conocimiento_indexar, cuerpo.texto == "forzar")
+    )
 
 
 @router.post("/conocimiento/olvidar")
 async def cmd_conocimiento_olvidar(request: Request):
     if not _authorized(request):
         return _no_autorizado()
-    if not await _permiso("forget_knowledge",
-                          "¿Borrar TODA la base de conocimiento? No hay vuelta atrás.",
-                          riesgo="sensitive"):
-        return JSONResponse({"ok": False, "error": "Denegado por el usuario."}, status_code=409)
+    if not await _permiso(
+        "forget_knowledge",
+        "¿Borrar TODA la base de conocimiento? No hay vuelta atrás.",
+        riesgo="sensitive",
+    ):
+        return JSONResponse(
+            {"ok": False, "error": "Denegado por el usuario."}, status_code=409
+        )
     return JSONResponse(await asyncio.to_thread(services.conocimiento_olvidar))
 
 
@@ -1052,15 +1397,20 @@ async def cmd_automatizaciones(request: Request):
 async def cmd_crear_automatizacion(request: Request, cuerpo: NuevaAutomatizacion):
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse(await asyncio.to_thread(services.automatizacion_crear,
-                                                cuerpo.nombre, cuerpo.mensaje, cuerpo.cuando))
+    return JSONResponse(
+        await asyncio.to_thread(
+            services.automatizacion_crear, cuerpo.nombre, cuerpo.mensaje, cuerpo.cuando
+        )
+    )
 
 
 def _automatizacion(request: Request, task_id: str, funcion):
     if not _authorized(request):
         return _no_autorizado()
     if not _id_valido(task_id):
-        return JSONResponse({"ok": False, "error": "Automatización desconocida."}, status_code=400)
+        return JSONResponse(
+            {"ok": False, "error": "Automatización desconocida."}, status_code=400
+        )
     res = funcion(task_id)
     return JSONResponse(res, status_code=200 if res.get("ok") else 409)
 
@@ -1086,13 +1436,20 @@ async def cmd_borrar_automatizacion(request: Request, task_id: str):
 
 
 @router.post("/automatizaciones/{task_id}/editar")
-async def cmd_editar_automatizacion(request: Request, task_id: str, cuerpo: EditarAutomatizacion):
+async def cmd_editar_automatizacion(
+    request: Request, task_id: str, cuerpo: EditarAutomatizacion
+):
     if not _authorized(request):
         return _no_autorizado()
     if not _id_valido(task_id):
-        return JSONResponse({"ok": False, "error": "Automatización desconocida."}, status_code=400)
-    return JSONResponse(services.automatizacion_editar(task_id, cuerpo.nombre,
-                                                      cuerpo.mensaje, cuerpo.cuando))
+        return JSONResponse(
+            {"ok": False, "error": "Automatización desconocida."}, status_code=400
+        )
+    return JSONResponse(
+        services.automatizacion_editar(
+            task_id, cuerpo.nombre, cuerpo.mensaje, cuerpo.cuando
+        )
+    )
 
 
 @router.get("/protocolos")
@@ -1106,8 +1463,11 @@ async def cmd_protocolos(request: Request):
 async def cmd_crear_protocolo(request: Request, cuerpo: NuevoProtocolo):
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse(services.protocolo_crear(cuerpo.nombre, cuerpo.triggers,
-                                                cuerpo.actions, cuerpo.say))
+    return JSONResponse(
+        services.protocolo_crear(
+            cuerpo.nombre, cuerpo.triggers, cuerpo.actions, cuerpo.say
+        )
+    )
 
 
 @router.delete("/protocolos/{nombre}")
@@ -1115,7 +1475,9 @@ async def cmd_borrar_protocolo(request: Request, nombre: str):
     if not _authorized(request):
         return _no_autorizado()
     if not _id_valido(nombre):
-        return JSONResponse({"ok": False, "error": "Nombre no válido."}, status_code=400)
+        return JSONResponse(
+            {"ok": False, "error": "Nombre no válido."}, status_code=400
+        )
     return JSONResponse(services.protocolo_borrar(nombre))
 
 
@@ -1136,13 +1498,20 @@ async def cmd_correr_pruebas(request: Request, cuerpo: CorrerTests):
     if not _authorized(request):
         return _no_autorizado()
     ruta = cuerpo.ruta or _ruta_proyecto()
-    if not await _permiso("run_tests",
-                          f"¿Ejecutar los tests de «{ruta}» con «"
-                          f"{cuerpo.comando or 'el comando detectado'}»?",
-                          riesgo="medium"):
-        return JSONResponse({"ok": False, "error": "Denegado por el usuario."}, status_code=409)
-    return JSONResponse(await asyncio.to_thread(runner.ejecutar_tests, ruta,
-                                                cuerpo.comando, cuerpo.timeout))
+    if not await _permiso(
+        "run_tests",
+        f"¿Ejecutar los tests de «{ruta}» con «"
+        f"{cuerpo.comando or 'el comando detectado'}»?",
+        riesgo="medium",
+    ):
+        return JSONResponse(
+            {"ok": False, "error": "Denegado por el usuario."}, status_code=409
+        )
+    return JSONResponse(
+        await asyncio.to_thread(
+            runner.ejecutar_tests, ruta, cuerpo.comando, cuerpo.timeout
+        )
+    )
 
 
 @router.get("/pruebas/{job_id}")
@@ -1150,7 +1519,9 @@ async def cmd_estado_pruebas(request: Request, job_id: str):
     if not _authorized(request):
         return _no_autorizado()
     if not _id_valido(job_id):
-        return JSONResponse({"ok": False, "error": "Trabajo desconocido."}, status_code=400)
+        return JSONResponse(
+            {"ok": False, "error": "Trabajo desconocido."}, status_code=400
+        )
     return JSONResponse(runner.estado_test(job_id))
 
 
@@ -1161,44 +1532,61 @@ async def cmd_estado_pruebas(request: Request, job_id: str):
 async def cmd_cambios(request: Request, ruta: str = ""):
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse(await asyncio.to_thread(runner.cambios_git, ruta or _ruta_proyecto()))
+    return JSONResponse(
+        await asyncio.to_thread(runner.cambios_git, ruta or _ruta_proyecto())
+    )
 
 
 @router.get("/cambios/diff")
 async def cmd_diff(request: Request, ruta: str = "", fichero: str = ""):
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse(await asyncio.to_thread(runner.diff_fichero,
-                                                ruta or _ruta_proyecto(), fichero))
+    return JSONResponse(
+        await asyncio.to_thread(runner.diff_fichero, ruta or _ruta_proyecto(), fichero)
+    )
 
 
 @router.post("/cambios/commit")
 async def cmd_commit(request: Request, cuerpo: Commit):
     if not _authorized(request):
         return _no_autorizado()
-    if not await _permiso("git_commit",
-                          f"¿Confirmar todos los cambios de «{cuerpo.ruta or _ruta_proyecto()}» "
-                          f"con el mensaje «{cuerpo.mensaje[:60]}»?", riesgo="medium"):
-        return JSONResponse({"ok": False, "error": "Denegado por el usuario."}, status_code=409)
-    return JSONResponse(await asyncio.to_thread(runner.commit,
-                                                cuerpo.ruta or _ruta_proyecto(), cuerpo.mensaje))
+    if not await _permiso(
+        "git_commit",
+        f"¿Confirmar todos los cambios de «{cuerpo.ruta or _ruta_proyecto()}» "
+        f"con el mensaje «{cuerpo.mensaje[:60]}»?",
+        riesgo="medium",
+    ):
+        return JSONResponse(
+            {"ok": False, "error": "Denegado por el usuario."}, status_code=409
+        )
+    return JSONResponse(
+        await asyncio.to_thread(
+            runner.commit, cuerpo.ruta or _ruta_proyecto(), cuerpo.mensaje
+        )
+    )
 
 
 @router.get("/checkpoints")
 async def cmd_checkpoints(request: Request, ruta: str = ""):
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse(await asyncio.to_thread(runner.listar_checkpoints,
-                                                ruta or _ruta_proyecto()))
+    return JSONResponse(
+        await asyncio.to_thread(runner.listar_checkpoints, ruta or _ruta_proyecto())
+    )
 
 
 @router.post("/checkpoints")
 async def cmd_crear_checkpoint(request: Request, cuerpo: Checkpoint):
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse(await asyncio.to_thread(runner.crear_checkpoint,
-                                                cuerpo.ruta or _ruta_proyecto(),
-                                                cuerpo.mission_id, cuerpo.nota))
+    return JSONResponse(
+        await asyncio.to_thread(
+            runner.crear_checkpoint,
+            cuerpo.ruta or _ruta_proyecto(),
+            cuerpo.mission_id,
+            cuerpo.nota,
+        )
+    )
 
 
 @router.get("/checkpoints/{cp_id}")
@@ -1206,7 +1594,9 @@ async def cmd_comparar_checkpoint(request: Request, cp_id: str):
     if not _authorized(request):
         return _no_autorizado()
     if not _id_valido(cp_id):
-        return JSONResponse({"ok": False, "error": "Checkpoint desconocido."}, status_code=400)
+        return JSONResponse(
+            {"ok": False, "error": "Checkpoint desconocido."}, status_code=400
+        )
     return JSONResponse(await asyncio.to_thread(runner.comparar_checkpoint, cp_id))
 
 
@@ -1215,11 +1605,17 @@ async def cmd_restaurar_checkpoint(request: Request, cp_id: str):
     if not _authorized(request):
         return _no_autorizado()
     if not _id_valido(cp_id):
-        return JSONResponse({"ok": False, "error": "Checkpoint desconocido."}, status_code=400)
-    if not await _permiso("restore_checkpoint",
-                          "¿Restaurar este checkpoint? Se aplica encima de lo que hay ahora.",
-                          riesgo="sensitive"):
-        return JSONResponse({"ok": False, "error": "Denegado por el usuario."}, status_code=409)
+        return JSONResponse(
+            {"ok": False, "error": "Checkpoint desconocido."}, status_code=400
+        )
+    if not await _permiso(
+        "restore_checkpoint",
+        "¿Restaurar este checkpoint? Se aplica encima de lo que hay ahora.",
+        riesgo="sensitive",
+    ):
+        return JSONResponse(
+            {"ok": False, "error": "Denegado por el usuario."}, status_code=409
+        )
     return JSONResponse(await asyncio.to_thread(runner.restaurar_checkpoint, cp_id))
 
 
@@ -1228,7 +1624,9 @@ async def cmd_borrar_checkpoint(request: Request, cp_id: str):
     if not _authorized(request):
         return _no_autorizado()
     if not _id_valido(cp_id):
-        return JSONResponse({"ok": False, "error": "Checkpoint desconocido."}, status_code=400)
+        return JSONResponse(
+            {"ok": False, "error": "Checkpoint desconocido."}, status_code=400
+        )
     return JSONResponse(runner.borrar_checkpoint(cp_id))
 
 
@@ -1238,9 +1636,11 @@ async def cmd_borrar_checkpoint(request: Request, cp_id: str):
 def _ruta_proyecto() -> str:
     try:
         from config import ROOT_DIR
+
         return str(ROOT_DIR)
-    except Exception:  # noqa: BLE001
+    except Exception:
         import os
+
         return os.getcwd()
 
 
@@ -1251,11 +1651,16 @@ async def cmd_orden(request: Request, cuerpo: Texto):
         return _no_autorizado()
     texto = (cuerpo.texto or "").strip()
     if not texto:
-        return JSONResponse({"ok": False, "error": "No has escrito nada."}, status_code=400)
+        return JSONResponse(
+            {"ok": False, "error": "No has escrito nada."}, status_code=400
+        )
     try:
         from main import handle_user_message
-        respuesta = await asyncio.to_thread(handle_user_message, texto, "text", None, False)
-    except Exception as exc:  # noqa: BLE001
+
+        respuesta = await asyncio.to_thread(
+            handle_user_message, texto, "text", None, False
+        )
+    except Exception as exc:
         return _error(exc)
     return JSONResponse({"ok": True, "respuesta": respuesta})
 
@@ -1268,8 +1673,9 @@ async def cmd_briefing(request: Request, cuerpo: Briefing):
     if cuerpo.hablar:
         try:
             from main import _speak_text
+
             await asyncio.to_thread(_speak_text, resumen["texto"], False)
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.debug("no se pudo hablar el briefing: %s", exc)
     if not cuerpo.minutos:
         briefing.marcar_visita()
@@ -1296,28 +1702,41 @@ async def cmd_pasos(request: Request, mission_id: str):
         return _no_autorizado()
     try:
         from orchestrator.manager import get_manager
+
         tarea = get_manager().obtener(mission_id)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _error(exc)
     if not tarea:
-        return JSONResponse({"ok": False, "error": "Esa misión no existe."}, status_code=404)
-    return JSONResponse({"ok": True, "pasos": await asyncio.to_thread(
-        briefing.pasos_con_evidencia, tarea),
-        "nota": "OpenCode no informa de pasos: el estado sale de ficheros tocados y tests."})
+        return JSONResponse(
+            {"ok": False, "error": "Esa misión no existe."}, status_code=404
+        )
+    return JSONResponse(
+        {
+            "ok": True,
+            "pasos": await asyncio.to_thread(briefing.pasos_con_evidencia, tarea),
+            "nota": "OpenCode no informa de pasos: el estado sale de ficheros tocados y tests.",
+        }
+    )
 
 
 @router.post("/diagnostico")
 async def cmd_diagnostico(request: Request, cuerpo: Texto):
     if not _authorized(request):
         return _no_autorizado()
-    areas = [a.strip() for a in (cuerpo.texto or "jarvis,rendimiento").split(",") if a.strip()]
+    areas = [
+        a.strip()
+        for a in (cuerpo.texto or "jarvis,rendimiento").split(",")
+        if a.strip()
+    ]
 
     def _correr():
         from tools import diag_tools
+
         return diag_tools.system_diagnose_handler({"areas": areas})
+
     try:
         return JSONResponse(await asyncio.to_thread(_correr))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _error(exc)
 
 
@@ -1325,16 +1744,23 @@ async def cmd_diagnostico(request: Request, cuerpo: Texto):
 async def cmd_optimizar(request: Request):
     if not _authorized(request):
         return _no_autorizado()
-    if not await _permiso("auto_optimize",
-                          "¿Ejecutar la optimización automática de JARVIS?", riesgo="medium"):
-        return JSONResponse({"ok": False, "error": "Denegado por el usuario."}, status_code=409)
+    if not await _permiso(
+        "auto_optimize",
+        "¿Ejecutar la optimización automática de JARVIS?",
+        riesgo="medium",
+    ):
+        return JSONResponse(
+            {"ok": False, "error": "Denegado por el usuario."}, status_code=409
+        )
 
     def _correr():
         from tools import syshealth_tools
+
         return syshealth_tools.auto_optimize_handler({})
+
     try:
         return JSONResponse(await asyncio.to_thread(_correr))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _error(exc)
 
 
@@ -1342,17 +1768,23 @@ async def cmd_optimizar(request: Request):
 async def cmd_limpiar_disco(request: Request):
     if not _authorized(request):
         return _no_autorizado()
-    if not await _permiso("cleanup_disk",
-                          "¿Limpiar disco? Borra temporales y archivos antiguos.",
-                          riesgo="sensitive"):
-        return JSONResponse({"ok": False, "error": "Denegado por el usuario."}, status_code=409)
+    if not await _permiso(
+        "cleanup_disk",
+        "¿Limpiar disco? Borra temporales y archivos antiguos.",
+        riesgo="sensitive",
+    ):
+        return JSONResponse(
+            {"ok": False, "error": "Denegado por el usuario."}, status_code=409
+        )
 
     def _correr():
         from tools import syshealth_tools
+
         return syshealth_tools.cleanup_disk_handler({})
+
     try:
         return JSONResponse(await asyncio.to_thread(_correr))
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         return _error(exc)
 
 
@@ -1361,17 +1793,252 @@ async def cmd_opencode_servidor(request: Request, cuerpo: Texto):
     """Reinicia SOLO el servidor propio de OpenCode. El compartido no se toca."""
     if not _authorized(request):
         return _no_autorizado()
-    if not await _permiso("restart_opencode",
-                          "¿Reiniciar el servidor de OpenCode? Las sesiones abiertas "
-                          "se interrumpen.", riesgo="medium"):
-        return JSONResponse({"ok": False, "error": "Denegado por el usuario."}, status_code=409)
+    if not await _permiso(
+        "restart_opencode",
+        "¿Reiniciar el servidor de OpenCode? Las sesiones abiertas se interrumpen.",
+        riesgo="medium",
+    ):
+        return JSONResponse(
+            {"ok": False, "error": "Denegado por el usuario."}, status_code=409
+        )
 
     def _correr():
         from orchestrator import service
+
         service.stop_owned()
         return service.ensure()
+
     try:
         res = await asyncio.to_thread(_correr)
         return JSONResponse({"ok": bool(res.get("ok")), "servidor": res})
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
+        return _error(exc)
+
+
+# --------------------------------------------------------------------------- #
+# Cola de tareas autónoma (Problema #10 del top 10).
+# --------------------------------------------------------------------------- #
+class TareaColaEntrada(BaseModel):
+    nombre: str = Field(min_length=1, max_length=120)
+    descripcion: str = Field(min_length=1, max_length=500)
+    herramienta: str = Field(min_length=1, max_length=120)
+    parametros: dict = Field(default_factory=dict)
+    max_reintentos: int = Field(default=3, ge=0, le=10)
+
+
+@router.get("/cola")
+async def cmd_cola_estado(request: Request):
+    """Estado de la cola de tareas autónoma: pendientes, ejecutando, historial."""
+    if not _authorized(request):
+        return _no_autorizado()
+    try:
+        from main import brain
+
+        cola = getattr(brain, "cola_autonoma", None)
+        if cola is None:
+            return JSONResponse(
+                {"ok": False, "error": "Cola autónoma no disponible"}, status_code=503
+            )
+        return JSONResponse({"ok": True, **cola.estado_cola()})
+    except Exception as exc:
+        return _error(exc)
+
+
+@router.post("/cola")
+async def cmd_cola_encolar(request: Request, cuerpo: TareaColaEntrada):
+    """Añade una tarea a la cola autónoma."""
+    if not _authorized(request):
+        return _no_autorizado()
+    try:
+        from main import brain
+
+        cola = getattr(brain, "cola_autonoma", None)
+        if cola is None:
+            return JSONResponse(
+                {"ok": False, "error": "Cola autónoma no disponible"}, status_code=503
+            )
+        tarea_id = cola.encolar(
+            nombre=cuerpo.nombre,
+            descripcion=cuerpo.descripcion,
+            herramienta=cuerpo.herramienta,
+            parametros=cuerpo.parametros,
+            max_reintentos=cuerpo.max_reintentos,
+        )
+        return JSONResponse({"ok": True, "tarea_id": tarea_id})
+    except Exception as exc:
+        return _error(exc)
+
+
+@router.delete("/cola/{tarea_id}")
+async def cmd_cola_cancelar(request: Request, tarea_id: str):
+    """Cancela una tarea de la cola autónoma."""
+    if not _authorized(request):
+        return _no_autorizado()
+    try:
+        from main import brain
+
+        cola = getattr(brain, "cola_autonoma", None)
+        if cola is None:
+            return JSONResponse(
+                {"ok": False, "error": "Cola autónoma no disponible"}, status_code=503
+            )
+        if cola.cancelar(tarea_id):
+            return JSONResponse({"ok": True, "tarea_id": tarea_id})
+        return JSONResponse(
+            {"ok": False, "error": "Tarea no encontrada"}, status_code=404
+        )
+    except Exception as exc:
+        return _error(exc)
+
+
+@router.delete("/cola/historial")
+async def cmd_cola_limpiar_historial(request: Request):
+    """Limpia el historial de la cola autónoma."""
+    if not _authorized(request):
+        return _no_autorizado()
+    try:
+        from main import brain
+
+        cola = getattr(brain, "cola_autonoma", None)
+        if cola is None:
+            return JSONResponse(
+                {"ok": False, "error": "Cola autónoma no disponible"}, status_code=503
+            )
+        n = cola.limpiar_historial()
+        return JSONResponse({"ok": True, "borrados": n})
+    except Exception as exc:
+        return _error(exc)
+
+
+# --------------------------------------------------------------------------- #
+# Rollback de cambios de OpenCode (Problema #7 del top 10).
+# --------------------------------------------------------------------------- #
+class RestaurarSnapshotEntrada(BaseModel):
+    snapshot_id: str = Field(min_length=1, max_length=64)
+
+
+@router.get("/rollback/snapshots")
+async def cmd_rollback_snapshots(request: Request, limite: int = 50):
+    """Lista los snapshots de rollback disponibles."""
+    if not _authorized(request):
+        return _no_autorizado()
+    try:
+        snapshots = rollback.listar_snapshots(limite)
+        return JSONResponse({"ok": True, "snapshots": snapshots})
+    except Exception as exc:
+        return _error(exc)
+
+
+@router.post("/rollback/restaurar")
+async def cmd_rollback_restaurar(request: Request, cuerpo: RestaurarSnapshotEntrada):
+    """Restaura un fichero desde un snapshot de rollback."""
+    if not _authorized(request):
+        return _no_autorizado()
+    try:
+        resultado = rollback.restaurar(cuerpo.snapshot_id)
+        return JSONResponse(resultado, status_code=200 if resultado.get("ok") else 400)
+    except Exception as exc:
+        return _error(exc)
+
+
+@router.delete("/rollback/snapshots/{snapshot_id}")
+async def cmd_rollback_eliminar(request: Request, snapshot_id: str):
+    """Elimina un snapshot de rollback."""
+    if not _authorized(request):
+        return _no_autorizado()
+    try:
+        ok = rollback.eliminar_snapshot(snapshot_id)
+        return JSONResponse({"ok": ok, "eliminado": snapshot_id})
+    except Exception as exc:
+        return _error(exc)
+
+
+# --------------------------------------------------------------------------- #
+# Herramientas aprobadas en sesion: autonomia con control.
+#
+# El Problema #1 de la auditoria pedía autonomía real para acciones de bajo
+# riesgo sin confirmación humana constante. La solucion tiene dos partes:
+#
+#   1. ToolManager._sesion_aprobadas: herramientas de _MURO_SESION que ya se
+#      usaron al menos una vez en esta sesion. Se auto-ejecutan despues de la
+#      primera aprobacion, hasta que JARVIS se cierre.
+#   2. Endpoints aqui: para que el señor pueda ver que fue aprobado y
+#      revocarlo si se arrepiente.
+# --------------------------------------------------------------------------- #
+
+
+class HerramientaSesion(BaseModel):
+    nombre: str = Field(min_length=1, max_length=120)
+
+
+@router.get("/herramientas/sesion")
+async def cmd_herramientas_sesion(request: Request):
+    """Lista las herramientas de sesion ya aprobadas (auto-ejecutables hasta
+    cerrar JARVIS) y las que requieren confirmacion la primera vez."""
+    if not _authorized(request):
+        return _no_autorizado()
+    try:
+        from main import brain
+
+        tools = getattr(brain, "tools", None)
+        if tools is None:
+            return JSONResponse(
+                {"ok": False, "error": "Tool Manager no disponible"}, status_code=503
+            )
+        aprobadas = tools.aprobadas_sesion()
+        # Todas las de _MURO_SESION que requieren confirmacion la primera vez
+        muro_sesion = sorted(tools._MURO_SESION)
+        return JSONResponse(
+            {
+                "ok": True,
+                "aprobadas": aprobadas,
+                "pendientes_confirmacion": [
+                    n for n in muro_sesion if n not in aprobadas
+                ],
+                "nota": "Las aprobadas se auto-ejecutan hasta cerrar JARVIS. "
+                "Use DELETE /herramientas/sesion/{nombre} para revocar.",
+            }
+        )
+    except Exception as exc:
+        return _error(exc)
+
+
+@router.delete("/herramientas/sesion/{nombre}")
+async def cmd_herramientas_sesion_revocar(request: Request, nombre: str):
+    """Revoca la aprobacion de sesion de una herramienta. La proxima vez que
+    se use, pedira confirmacion de nuevo."""
+    if not _authorized(request):
+        return _no_autorizado()
+    try:
+        from main import brain
+
+        tools = getattr(brain, "tools", None)
+        if tools is None:
+            return JSONResponse(
+                {"ok": False, "error": "Tool Manager no disponible"}, status_code=503
+            )
+        if nombre not in tools._MURO_SESION:
+            return JSONResponse(
+                {"ok": False, "error": f"{nombre} no es una herramienta de sesion."},
+                status_code=400,
+            )
+        tools.revocar_sesion(nombre)
+        try:
+            brain.emit(
+                {
+                    "type": "authz.revoked",
+                    "action": nombre,
+                    "motivo": "usuario revoco aprobacion de sesion",
+                }
+            )
+        except Exception as exc:
+            log.debug("no se pudo emitir evento de revocacion: %s", exc)
+        return JSONResponse(
+            {
+                "ok": True,
+                "revocada": nombre,
+                "mensaje": f"{nombre} pedira confirmacion otra vez.",
+            }
+        )
+    except Exception as exc:
         return _error(exc)

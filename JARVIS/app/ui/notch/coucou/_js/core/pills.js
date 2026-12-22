@@ -36,8 +36,8 @@ export const PILL_CATALOG = [
     { id: "freebuff", name: "Freebuff", color: "#E879F9", category: "workspace",
         subtitle: N_("Integration"), source: "agent", support: "yes", connect: none },
     // ── Where you code ───────────────────────────────────────────────────────
-    { id: "integration_claude", name: "VS Code", color: "#F5F6F8", category: "workspace",
-        subtitle: N_("Integration"), source: "claudeCode", support: "yes", connect: hooks },
+    { id: "integration_claude", name: "Claude Code", color: "#D97757", category: "workspace",
+        subtitle: N_("Agent"), source: "claudeCode", support: "yes", connect: none },
     // Claude Code in Cursor's terminal: the same hooks as Claude Code.
     { id: "agent_cursor", name: "Cursor", color: "#C0C4CC", category: "workspace",
         subtitle: N_("Integration"), source: "agent", support: "yes", connect: hooks },
@@ -129,7 +129,7 @@ export function mainPillChoices(os = HOST_OS) {
 /** PillDefinition.sessionSubtitle — next to the name in a live session's card. */
 export function sessionSubtitle(id) {
     switch (id) {
-        case "integration_claude": return "Claude Code";
+        case "integration_claude": return N_("Agent");
         case "agent_cursor": return "Cursor";
         case "agent_codex": return "Codex";
         case "agent_hermes": return "Hermes";
@@ -184,7 +184,7 @@ export function chooseMainPill(d, id, os = HOST_OS) {
  * Pill order: the main pill first, then pills from outside the catalog (any
  * other tagged agent), then the catalog's pills in catalog order. Pills of equal
  * rank keep their order. Mirrors sortTasksByCatalog on macOS, with the main
- * pill (not always VS Code here) leading.
+ * pill (not always Claude Code here) leading.
  */
 export function orderPills(tasks, mainPill) {
     const index = new Map(PILL_CATALOG.map((p, i) => [p.id, i]));

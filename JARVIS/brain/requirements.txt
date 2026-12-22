@@ -73,3 +73,9 @@ geocoder>=1.38
 
 # --- Instalación de programas (winget) ----------------------------------- #
 # No necesita nada: usa el winget del sistema mediante subprocess.
+
+# Reconocimiento local en las plataformas con rueda Vosk.
+vosk==0.3.45; (sys_platform == "win32" and platform_machine == "AMD64") or (sys_platform == "linux" and (platform_machine == "x86_64" or platform_machine == "aarch64"))
+
+# DirectShow cuando Chromium no puede abrir la webcam.
+opencv-python-headless>=4.10,<5; sys_platform == "win32"

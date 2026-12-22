@@ -8,6 +8,7 @@ quedado colgado.
 
     python test_plazo_investigacion.py
 """
+
 from __future__ import annotations
 
 import os
@@ -58,11 +59,15 @@ def main_() -> int:
     t0 = time.monotonic()
     res = wt.web_search_results_handler({"query": "un tema raro"})
     motor = time.monotonic() - t0
-    print(f"    motor de búsqueda sin red: {motor:.1f} s "
-          f"({p['n']} intentos, {len(res.get('results', []))} resultados)")
+    print(
+        f"    motor de búsqueda sin red: {motor:.1f} s "
+        f"({p['n']} intentos, {len(res.get('results', []))} resultados)"
+    )
     techo_motor = getattr(wt, "PLAZO_BUSQUEDA_S", 12)
-    comprobar(motor <= techo_motor + 1,
-              f"el motor no se pasa de {techo_motor} s (tardó {motor:.1f})")
+    comprobar(
+        motor <= techo_motor + 1,
+        f"el motor no se pasa de {techo_motor} s (tardó {motor:.1f})",
+    )
 
     # --- 2. La investigación entera, cuando la web devuelve páginas malas -
     _sin_red()
@@ -73,7 +78,7 @@ def main_() -> int:
     def _vacia(params):
         leidas["n"] += 1
         time.sleep(0.05)
-        return {"content": ""}          # la dejan leer, pero no hay texto
+        return {"content": ""}  # la dejan leer, pero no hay texto
 
     wt.web_fetch_handler = _vacia
 
@@ -82,13 +87,17 @@ def main_() -> int:
     inv = time.monotonic() - t0
     print(f"    investigación completa: {inv:.1f} s ({leidas['n']} páginas)")
     techo_inv = getattr(main, "PLAZO_INVESTIGACION_S", 30)
-    comprobar(inv <= techo_inv + 1,
-              f"la investigación no se pasa de {techo_inv} s (tardó {inv:.1f})")
+    comprobar(
+        inv <= techo_inv + 1,
+        f"la investigación no se pasa de {techo_inv} s (tardó {inv:.1f})",
+    )
 
     # --- 3. Y que nunca se quede sin decir nada aunque no haya nada --------
     r = main._research("tema sin resultados buenos")
-    comprobar(isinstance(r, str) and len(r.strip()) > 10,
-              f"y siempre contesta algo: {r[:70]!r}")
+    comprobar(
+        isinstance(r, str) and len(r.strip()) > 10,
+        f"y siempre contesta algo: {r[:70]!r}",
+    )
 
     print()
     if fallos:

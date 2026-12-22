@@ -201,7 +201,7 @@ const DECLARADAS = [
 const AJUSTES: Settings = {
   soundEnabled: true,
   soundVolume: 0.12,
-  autoCloseInterval: 15,
+  autoCloseInterval: 5,
   openOnHover: true,
   absenceInterval: 180,
   activeIntegrations: DECLARADAS,

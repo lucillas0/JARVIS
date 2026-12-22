@@ -19,6 +19,7 @@ Lo que busca (los puntos del pase de hardening):
     python brain/hardening_audit.py --json     # para maquinas
     python brain/hardening_audit.py --critico  # solo lo que rompe
 """
+
 from __future__ import annotations
 
 import ast
@@ -33,14 +34,36 @@ RAIZ = BRAIN.parent
 VENDOR = RAIZ / "docker" / "mem0" / "mem0-server"
 
 # Ficheros que no son codigo nuestro (copias, backups, entornos virtuales).
-IGNORAR_DIRS = {"__pycache__", "venv", ".venv", "node_modules", ".git",
-                "dist", "build", ".pytest_cache", "htmlcov"}
+IGNORAR_DIRS = {
+    "__pycache__",
+    "venv",
+    ".venv",
+    "node_modules",
+    ".git",
+    "dist",
+    "build",
+    ".pytest_cache",
+    "htmlcov",
+}
 IGNORAR_SUFIJOS = {".pyc", ".pyo", ".md", ".txt", ".json", ".yml", ".yaml"}
 
 # Modulos donde tragarse una excepcion SÍ rompe seguridad o datos.
-CRITICOS = {"risk_engine", "permission", "auth", "security", "tool_manager",
-            "db", "sqlite_store", "store", "context_engine", "gateway",
-            "orchestrator", "manager", "live_dashboard", "sessions"}
+CRITICOS = {
+    "risk_engine",
+    "permission",
+    "auth",
+    "security",
+    "tool_manager",
+    "db",
+    "sqlite_store",
+    "store",
+    "context_engine",
+    "gateway",
+    "orchestrator",
+    "manager",
+    "live_dashboard",
+    "sessions",
+}
 
 # Bloquean el event loop si se llaman dentro de async def.
 BLOQUEANTES = {
@@ -54,8 +77,18 @@ BLOQUEANTES = {
 
 # Respuestas "de mentira" que un except puede devolver para disimular un fallo.
 VALOR_FALSO = {
-    "[]", "{}", '""', "''", "0", "False", "True", "None", "()",
-    "list()", "dict()", "set()",
+    "[]",
+    "{}",
+    '""',
+    "''",
+    "0",
+    "False",
+    "True",
+    "None",
+    "()",
+    "list()",
+    "dict()",
+    "set()",
 }
 
 SECRETOS = re.compile(
@@ -63,7 +96,8 @@ SECRETOS = re.compile(
     (?:api[_-]?key|secret|token|password|passwd|bearer)
     \s*[:=]\s*
     ["'][A-Za-z0-9_\-]{16,}["']
-    """)
+    """
+)
 
 # Claves con prefijo reconocible. El patrón de arriba exige una asignación con
 # comillas, y una clave pegada sola en una línea se le escapaba. Estos
@@ -77,19 +111,26 @@ PREFIJOS = re.compile(
     )[A-Za-z0-9_\-]{24,}
     | \bsk-[A-Za-z0-9]{20,}          # OpenAI (sk- a secas, sin sufijo)
     | \bnpm_[A-Za-z0-9]{20,}         # npm
-    """)
+    """
+)
 
 hallazgos: list[dict] = []
 
 
-def anota(severidad: str, categoria: str, fichero: Path, linea: int,
-          texto: str, por_que: str) -> None:
+def anota(
+    severidad: str, categoria: str, fichero: Path, linea: int, texto: str, por_que: str
+) -> None:
     relativo = fichero.relative_to(RAIZ) if RAIZ in fichero.parents else fichero
-    hallazgos.append({
-        "severidad": severidad, "categoria": categoria,
-        "fichero": str(relativo).replace("\\", "/"), "linea": linea,
-        "detalle": texto[:200], "por_que": por_que,
-    })
+    hallazgos.append(
+        {
+            "severidad": severidad,
+            "categoria": categoria,
+            "fichero": str(relativo).replace("\\", "/"),
+            "linea": linea,
+            "detalle": texto[:200],
+            "por_que": por_que,
+        }
+    )
 
 
 def ficheros_python() -> list[Path]:
@@ -98,7 +139,7 @@ def ficheros_python() -> list[Path]:
         if any(d in IGNORAR_DIRS for d in p.parts):
             continue
         if _es_vendored(p):
-            continue          # código de otro proyecto, descargado al construir
+            continue  # código de otro proyecto, descargado al construir
         if p.suffix in IGNORAR_SUFIJOS:
             continue
         salida.append(p)
@@ -116,7 +157,7 @@ def _es_vendored(p: Path) -> bool:
     """
     try:
         return VENDOR in p.parents
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -146,23 +187,35 @@ def auditar_rutas() -> None:
         try:
             arbol = ast.parse(texto)
         except SyntaxError as exc:
-            anota("CRITICAL", "sin-taxis", f, exc.lineno or 0,
-                  f"el fichero no compila: {exc.msg}", "no se puede importar")
+            anota(
+                "CRITICAL",
+                "sin-taxis",
+                f,
+                exc.lineno or 0,
+                f"el fichero no compila: {exc.msg}",
+                "no se puede importar",
+            )
             continue
 
         # Prefijos declarados: APIRouter(prefix="/live") o router = APIRouter(...)
         prefijos = {}
         for nodo in ast.walk(arbol):
-            if isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Name) \
-                    and nodo.func.id.endswith("Router"):
+            if (
+                isinstance(nodo, ast.Call)
+                and isinstance(nodo.func, ast.Name)
+                and nodo.func.id.endswith("Router")
+            ):
                 for kw in nodo.keywords:
                     if kw.arg == "prefix" and isinstance(kw.value, ast.Constant):
                         prefijos.setdefault(nodo.func.id, str(kw.value.value))
         # app.include_router(router, prefix="/x")
         incluidos = []
         for nodo in ast.walk(arbol):
-            if isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Attribute) \
-                    and nodo.func.attr == "include_router":
+            if (
+                isinstance(nodo, ast.Call)
+                and isinstance(nodo.func, ast.Attribute)
+                and nodo.func.attr == "include_router"
+            ):
                 for kw in nodo.keywords:
                     if kw.arg == "prefix" and isinstance(kw.value, ast.Constant):
                         incluidos.append(str(kw.value.value))
@@ -172,11 +225,12 @@ def auditar_rutas() -> None:
             if not isinstance(nodo, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             for deco in nodo.decorator_list:
-                if not isinstance(deco, ast.Call) or not isinstance(deco.func, ast.Attribute):
+                if not isinstance(deco, ast.Call) or not isinstance(
+                    deco.func, ast.Attribute
+                ):
                     continue
                 metodo = deco.func.attr.lower()
-                if metodo not in ("get", "post", "put", "delete", "patch",
-                                  "websocket"):
+                if metodo not in ("get", "post", "put", "delete", "patch", "websocket"):
                     continue
                 if not deco.args or not isinstance(deco.args[0], ast.Constant):
                     continue
@@ -193,16 +247,26 @@ def auditar_rutas() -> None:
         ficheros = {s[0] for s in sitios}
         if len(ficheros) > 1:
             detalle = " · ".join(f"{s[0].name}:{s[1]}" for s in sitios)
-            anota("MEDIUM", "ruta-repetida", sitios[0][0], sitios[0][1],
-                  f"{metodo.upper()} {ruta} en {len(sitios)} sitios ({detalle})",
-                  "revisar: solo uno puede estar respondiendo")
+            anota(
+                "MEDIUM",
+                "ruta-repetida",
+                sitios[0][0],
+                sitios[0][1],
+                f"{metodo.upper()} {ruta} en {len(sitios)} sitios ({detalle})",
+                "revisar: solo uno puede estar respondiendo",
+            )
         elif len(sitios) > 1:
             nombres = {s[2] for s in sitios}
-            anota("HIGH", "ruta-duplicada", sitios[0][0], sitios[0][1],
-                  f"{metodo.upper()} {ruta} definida {len(sitios)} veces "
-                  f"(líneas {', '.join(str(s[1]) for s in sitios)}, "
-                  f"funciones {sorted(nombres)})",
-                  "solo se registra la primera; la otra es código muerto")
+            anota(
+                "HIGH",
+                "ruta-duplicada",
+                sitios[0][0],
+                sitios[0][1],
+                f"{metodo.upper()} {ruta} definida {len(sitios)} veces "
+                f"(líneas {', '.join(str(s[1]) for s in sitios)}, "
+                f"funciones {sorted(nombres)})",
+                "solo se registra la primera; la otra es código muerto",
+            )
 
 
 # --------------------------------------------------------------------------- #
@@ -225,8 +289,11 @@ def _es_bloqueante(nodo: ast.AST) -> str:
 
 
 def auditar_async_y_except(f: Path, arbol: ast.AST) -> None:
-    modulos = {n.name for n in ast.walk(arbol)
-               if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))}
+    _modulos = {
+        n.name
+        for n in ast.walk(arbol)
+        if isinstance(n, (ast.FunctionDef, ast.AsyncFunctionDef))
+    }
 
     for func in ast.walk(arbol):
         if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
@@ -250,12 +317,17 @@ def auditar_async_y_except(f: Path, arbol: ast.AST) -> None:
                 # la camara no exista no puede tirar el cerebro.
                 critico = _es_critico(f)
                 nivel = "HIGH" if critico else "LOW"
-                anota(nivel, "error-tragado", f, linea_de(f, hijo),
-                      f"`except` que no hace nada en {func.name}()"
-                      + (" (fichero que guarda estado)" if critico else ""),
-                      "el error se pierde y quien llama cree que fue bien"
-                      if critico else
-                      "patron defensivo habitual en una pieza opcional")
+                anota(
+                    nivel,
+                    "error-tragado",
+                    f,
+                    linea_de(f, hijo),
+                    f"`except` que no hace nada en {func.name}()"
+                    + (" (fichero que guarda estado)" if critico else ""),
+                    "el error se pierde y quien llama cree que fue bien"
+                    if critico
+                    else "patron defensivo habitual en una pieza opcional",
+                )
                 continue
             # except: return [] / "" / None  (falso exito)
             if len(cuerpo) == 1 and isinstance(cuerpo[0], ast.Return):
@@ -269,9 +341,14 @@ def auditar_async_y_except(f: Path, arbol: ast.AST) -> None:
                     devuelto = ast.unparse(valor)
                 if devuelto in VALOR_FALSO:
                     nivel = "HIGH" if _es_critico(f) else "LOW"
-                    anota(nivel, "falso-exito", f, linea_de(f, hijo),
-                          f"{func.name}() devuelve {devuelto} si falla",
-                          "un fallo se disfraza de resultado vacío")
+                    anota(
+                        nivel,
+                        "falso-exito",
+                        f,
+                        linea_de(f, hijo),
+                        f"{func.name}() devuelve {devuelto} si falla",
+                        "un fallo se disfraza de resultado vacío",
+                    )
 
         # --- ¿bloquea el event loop? -----------------------------------
         if isinstance(func, ast.AsyncFunctionDef):
@@ -280,9 +357,14 @@ def auditar_async_y_except(f: Path, arbol: ast.AST) -> None:
                     continue
                 bloqueo = _es_bloqueante(hijo)
                 if bloqueo:
-                    anota("HIGH", "bloqueo-event-loop", f, linea_de(f, hijo),
-                          f"{bloqueo} dentro de async {func.name}()",
-                          "congela TODAS las peticiones mientras espera")
+                    anota(
+                        "HIGH",
+                        "bloqueo-event-loop",
+                        f,
+                        linea_de(f, hijo),
+                        f"{bloqueo} dentro de async {func.name}()",
+                        "congela TODAS las peticiones mientras espera",
+                    )
 
 
 def _es_critico(f: Path) -> bool:
@@ -337,10 +419,13 @@ def _crece_sobre_literal(arbol: ast.AST, nombre: str) -> bool:
                 continue
         elif not _es_literal(nodo.iter):
             continue
-        if any(ast.unparse(h.func.value) == nombre
-               for h in ast.walk(nodo)
-               if isinstance(h, ast.Call) and isinstance(h.func, ast.Attribute)
-               and h.func.attr in ("append", "add", "update", "extend", "insert")):
+        if any(
+            ast.unparse(h.func.value) == nombre
+            for h in ast.walk(nodo)
+            if isinstance(h, ast.Call)
+            and isinstance(h.func, ast.Attribute)
+            and h.func.attr in ("append", "add", "update", "extend", "insert")
+        ):
             return True
     return False
 
@@ -364,8 +449,11 @@ def _es_range_literal(nodo: ast.AST) -> bool:
     `range(n)` con `n` variable NO cuenta: ahí el bucle depende de un valor
     que no está escrito aquí.
     """
-    if not (isinstance(nodo, ast.Call) and isinstance(nodo.func, ast.Name)
-            and nodo.func.id == "range"):
+    if not (
+        isinstance(nodo, ast.Call)
+        and isinstance(nodo.func, ast.Name)
+        and nodo.func.id == "range"
+    ):
         return False
     return bool(nodo.args) and all(isinstance(a, ast.Constant) for a in nodo.args)
 
@@ -386,29 +474,44 @@ def auditar_fugas(f: Path, arbol: ast.AST) -> None:
             continue
 
         crece = any(
-            isinstance(h, ast.Call) and isinstance(h.func, ast.Attribute)
+            isinstance(h, ast.Call)
+            and isinstance(h.func, ast.Attribute)
             and h.func.attr in ("append", "add", "update", "extend", "insert")
             and ast.unparse(h.func.value) == nombre
-            for h in ast.walk(arbol))
+            for h in ast.walk(arbol)
+        )
         if not crece:
             continue
         # ¿Hay algo que las recorte?
         texto = ast.unparse(arbol)
-        recorta = any(d in texto for d in (
-            f"{nombre}.clear()", f"del {nombre}", f"{nombre}.pop(",
-            f"{nombre}.remove(", f"{nombre}[:", f"{nombre}[-",
-            f"{nombre}.popitem("))
+        recorta = any(
+            d in texto
+            for d in (
+                f"{nombre}.clear()",
+                f"del {nombre}",
+                f"{nombre}.pop(",
+                f"{nombre}.remove(",
+                f"{nombre}[:",
+                f"{nombre}[-",
+                f"{nombre}.popitem(",
+            )
+        )
         if not recorta:
             # Si los `append` están dentro de un `for` sobre una tupla o lista
             # LITERAL, el numero de vueltas se sabe al leer el codigo y no hay
             # crecimiento sin limite. Sin esta excepcion, cualquier script que
-            #resserie un par de iconos aparece como una fuga de memoria.
+            # resserie un par de iconos aparece como una fuga de memoria.
             acotado = _crece_sobre_literal(arbol, nombre)
             if acotado:
                 continue
-            anota("MEDIUM", "fuga-memoria", f, nodo.lineno,
-                  f"`{nombre}` crece sin que nada lo recorte",
-                  "cada petición deja algo dentro y el proceso no baja")
+            anota(
+                "MEDIUM",
+                "fuga-memoria",
+                f,
+                nodo.lineno,
+                f"`{nombre}` crece sin que nada lo recorte",
+                "cada petición deja algo dentro y el proceso no baja",
+            )
 
 
 # --------------------------------------------------------------------------- #
@@ -428,20 +531,27 @@ def auditar_bucles(f: Path, arbol: ast.AST) -> None:
             if len(esperas) < 2:
                 for valor in esperas:
                     if valor < 0.1:
-                        anota("HIGH", "bucle-ocupado", f,
-                              linea_de(f, bucle),
-                              f"while True con espera fija de {valor}s en "
-                              f"{func.name}()",
-                              "consume CPU en vez de esperar")
+                        anota(
+                            "HIGH",
+                            "bucle-ocupado",
+                            f,
+                            linea_de(f, bucle),
+                            f"while True con espera fija de {valor}s en {func.name}()",
+                            "consume CPU en vez de esperar",
+                        )
                 continue
             # Mas de una espera distinta: el bucle se adapta a si hay algo
             # que hacer. No es un bucle ocupado, pero conviene dejarlo escrito
             # para que se vea el ritmo corto que usa cuando si hay trabajo.
-            anota("LOW", "espera-adaptativa", f,
-                  linea_de(f, bucle),
-                  f"while True en {func.name}() espera {sorted(esperas)}s segun "
-                  f"haya trabajo o no",
-                  "informativo: el ritmo corto solo se usa cuando hay algo que hacer")
+            anota(
+                "LOW",
+                "espera-adaptativa",
+                f,
+                linea_de(f, bucle),
+                f"while True en {func.name}() espera {sorted(esperas)}s segun "
+                f"haya trabajo o no",
+                "informativo: el ritmo corto solo se usa cuando hay algo que hacer",
+            )
 
 
 def _esperas_del_bucle(bucle: ast.AST) -> set:
@@ -471,18 +581,25 @@ def auditar_tareas(f: Path, arbol: ast.AST) -> None:
         if "create_task" not in cuerpo:
             continue
         # ¿se guarda el resultado en algun sitio?
-        guarda = re.search(r"=\s*[\w\.]*create_task\(", cuerpo) or \
-            re.search(r"add_done_callback", cuerpo) or \
-            re.search(r"await\s+[\w\.]*create_task\(", cuerpo)
+        guarda = (
+            re.search(r"=\s*[\w\.]*create_task\(", cuerpo)
+            or re.search(r"add_done_callback", cuerpo)
+            or re.search(r"await\s+[\w\.]*create_task\(", cuerpo)
+        )
         if not guarda:
             # No es un bug: desde Python 3.8 el bucle de eventos guarda una
             # referencia fuerte a la tarea, asi que no se pierde. Lo que si
             # cambia es que no hay un sitio desde donde cancelarla, y en el
             # caso del WebSocket es lo correcto (el trabajo se difunde a otros
             # clientes aunque se caiga quien la pidio).
-            anota("LOW", "tarea-sin-manojo", f, func.lineno,
-                  f"{func.name}() lanza una tarea sin guardar la referencia",
-                  "no se puede cancelar desde ahi (informativo, no es un fallo)")
+            anota(
+                "LOW",
+                "tarea-sin-manojo",
+                f,
+                func.lineno,
+                f"{func.name}() lanza una tarea sin guardar la referencia",
+                "no se puede cancelar desde ahi (informativo, no es un fallo)",
+            )
 
 
 # --------------------------------------------------------------------------- #
@@ -493,26 +610,36 @@ def auditar_secretos(ficheros: list[Path] | None = None) -> None:
 
     `ficheros` se puede pasar para poder probarla sin tocar el repo entero.
     """
-    permitidos = re.compile(r"(example|plantilla|placeholder|changeme|todo|cambia|"
-                            r"tu_clave|aqui|xxx+|\.\.\.|<.*>|prueba|falsa|fake|"
-                            r"dummy|test|ejemplo|no_valida|no_existe)", re.I)
-    objetivo = (ficheros if ficheros is not None else
-                ficheros_python() + list(RAIZ.glob("*.yml")) + list(RAIZ.glob("*.yaml")))
+    permitidos = re.compile(
+        r"(example|plantilla|placeholder|changeme|todo|cambia|"
+        r"tu_clave|aqui|xxx+|\.\.\.|<.*>|prueba|falsa|fake|"
+        r"dummy|test|ejemplo|no_valida|no_existe)",
+        re.IGNORECASE,
+    )
+    objetivo = (
+        ficheros
+        if ficheros is not None
+        else ficheros_python() + list(RAIZ.glob("*.yml")) + list(RAIZ.glob("*.yaml"))
+    )
     for f in objetivo:
         texto = f.read_text(encoding="utf-8", errors="replace")
         for num, linea in enumerate(texto.splitlines(), 1):
             if linea.lstrip().startswith("#"):
                 continue
             for hallazgo in SECRETOS.finditer(linea):
-                trozo = linea[hallazgo.start():hallazgo.end()]
+                trozo = linea[hallazgo.start() : hallazgo.end()]
                 if permitidos.search(trozo):
                     continue
                 if f.name.endswith(".yml") or f.name.endswith(".yaml"):
-                    continue          # las variables llegan por entorno
-                anota("CRITICAL", "secreto-en-codigo", f, num,
-                      "clave escrita en el fichero: "
-                      + trozo[:40] + "...",
-                      "quien clonee el repo tiene la clave; rotala")
+                    continue  # las variables llegan por entorno
+                anota(
+                    "CRITICAL",
+                    "secreto-en-codigo",
+                    f,
+                    num,
+                    "clave escrita en el fichero: " + trozo[:40] + "...",
+                    "quien clonee el repo tiene la clave; rotala",
+                )
                 break
             # Claves con prefijo reconocible, esterEAK donde esten: sueltas en
             # una línea, sin comillas y sin nombre de variable. El patrón de
@@ -520,16 +647,22 @@ def auditar_secretos(ficheros: list[Path] | None = None) -> None:
             # pegada a mano en un fichero se cuela por ahí.
             for hallazgo in PREFIJOS.finditer(linea):
                 trozo = hallazgo.group(0)
-                if permitidos.search(linea[max(0, hallazgo.start() - 60):
-                                            hallazgo.end()]):
+                if permitidos.search(
+                    linea[max(0, hallazgo.start() - 60) : hallazgo.end()]
+                ):
                     continue
                 # Solo se enseña el principio: la clave entera no sale por
                 # pantalla ni queda en el informe.
-                anota("CRITICAL", "clave-de-proveedor-en-codigo", f, num,
-                      f"clave de proveedor con prefijo «{trozo[:6]}…»"
-                      f" escrita en el fichero ({len(trozo)} caracteres)",
-                      "quien clonee el repo tiene la clave y puede usarla; "
-                      "rotala en la web del proveedor")
+                anota(
+                    "CRITICAL",
+                    "clave-de-proveedor-en-codigo",
+                    f,
+                    num,
+                    f"clave de proveedor con prefijo «{trozo[:6]}…»"
+                    f" escrita en el fichero ({len(trozo)} caracteres)",
+                    "quien clonee el repo tiene la clave y puede usarla; "
+                    "rotala en la web del proveedor",
+                )
                 break
 
 
@@ -553,8 +686,10 @@ def auditar_auth() -> None:
         if "_token_en_las_api" in texto and '@app.middleware("http")' in texto:
             middleware_pone = True
     if middleware_pone:
-        print("  (la proteccion de /api/ la pone el middleware _token_en_las_api; "
-              "los endpoints sin check propio ya no son un agujero)")
+        print(
+            "  (la proteccion de /api/ la pone el middleware _token_en_las_api; "
+            "los endpoints sin check propio ya no son un agujero)"
+        )
         return
 
     for f in ficheros_python():
@@ -566,26 +701,40 @@ def auditar_auth() -> None:
         except SyntaxError:
             continue
         # ¿el fichero tiene alguna comprobacion de sesion?
-        if not re.search(r"_authorized|check_auth|require_token|verificar_token|"
-                         r"Depends\(.*auth|X-Jarvis-Token|session", texto, re.I):
+        if not re.search(
+            r"_authorized|check_auth|require_token|verificar_token|"
+            r"Depends\(.*auth|X-Jarvis-Token|session",
+            texto,
+            re.IGNORECASE,
+        ):
             continue
         for nodo in ast.walk(arbol):
             if not isinstance(nodo, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             for deco in nodo.decorator_list:
                 ruta = ""
-                if isinstance(deco, ast.Call) and deco.args and \
-                        isinstance(deco.args[0], ast.Constant):
+                if (
+                    isinstance(deco, ast.Call)
+                    and deco.args
+                    and isinstance(deco.args[0], ast.Constant)
+                ):
                     ruta = str(deco.args[0].value)
                 if not ruta.startswith("/api/"):
                     continue
                 cuerpo = ast.unparse(nodo)
-                if not re.search(r"_authorized|Depends|token|session", cuerpo, re.I):
-                    anota("MEDIUM", "endpoint-sin-comprobar", f, nodo.lineno,
-                          f"{ruta} (en {nodo.name}) no comprueba sesion en la "
-                          f"propia funcion",
-                          "depende de que el router padre la compruebe: "
-                          "si cambia, esta queda abierta")
+                if not re.search(
+                    r"_authorized|Depends|token|session", cuerpo, re.IGNORECASE
+                ):
+                    anota(
+                        "MEDIUM",
+                        "endpoint-sin-comprobar",
+                        f,
+                        nodo.lineno,
+                        f"{ruta} (en {nodo.name}) no comprueba sesion en la "
+                        f"propia funcion",
+                        "depende de que el router padre la compruebe: "
+                        "si cambia, esta queda abierta",
+                    )
 
 
 # --------------------------------------------------------------------------- #
@@ -595,12 +744,18 @@ def auditar_todos() -> None:
     patron = re.compile(r"#\s*(TODO|FIXME|XXX|HACK|PENDING)\b[:(]?\s*(.*)")
     for f in ficheros_python():
         for num, linea in enumerate(
-                f.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
+            f.read_text(encoding="utf-8", errors="replace").splitlines(), 1
+        ):
             m = patron.search(linea)
             if m:
-                anota("LOW", "pendiente", f, num,
-                      f"{m.group(1)}: {m.group(2)[:80] or '(sin detalle)'}",
-                      "quedó sin hacer a propósito")
+                anota(
+                    "LOW",
+                    "pendiente",
+                    f,
+                    num,
+                    f"{m.group(1)}: {m.group(2)[:80] or '(sin detalle)'}",
+                    "quedó sin hacer a propósito",
+                )
 
 
 # --------------------------------------------------------------------------- #
@@ -610,8 +765,14 @@ def main() -> int:
         try:
             arbol = ast.parse(f.read_text(encoding="utf-8", errors="replace"))
         except SyntaxError as exc:
-            anota("CRITICAL", "sin-taxis", f, exc.lineno or 0,
-                  f"el fichero no compila: {exc.msg}", "no se puede importar")
+            anota(
+                "CRITICAL",
+                "sin-taxis",
+                f,
+                exc.lineno or 0,
+                f"el fichero no compila: {exc.msg}",
+                "no se puede importar",
+            )
             continue
         auditar_async_y_except(f, arbol)
         auditar_fugas(f, arbol)
@@ -623,8 +784,14 @@ def main() -> int:
     auditar_todos()
 
     orden = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "OPTIMIZATION": 4}
-    hallazgos.sort(key=lambda h: (orden.get(h["severidad"], 9), h["categoria"],
-                                  h["fichero"], h["linea"]))
+    hallazgos.sort(
+        key=lambda h: (
+            orden.get(h["severidad"], 9),
+            h["categoria"],
+            h["fichero"],
+            h["linea"],
+        )
+    )
     cuenta: dict = {}
     for h in hallazgos:
         cuenta[h["severidad"]] = cuenta.get(h["severidad"], 0) + 1

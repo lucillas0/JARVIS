@@ -1,270 +1,171 @@
-"""Deteccion de DOS palmadas consecutivas para activar JARVIS.
+"""Detecta dos palmadas con el mismo audio local que la activación por voz."""
 
-Que es y que no es
------------------
-No es un segundo sistema de voz. No abre el microfono, no crea hilos, no llama
-al STT y no tiene palabra de activacion. Recibe exactamente los mismos bloques
-de muestras que ya recibe el wake word, en el mismo callback, y devuelve True.
-Quien decide que eso activa a JARVIS es ``VoiceManager.wake_now()``, que es el
-MISMO metodo que usa la palabra de activacion. Aqui no hay nada mas.
-
-Por eso este modulo no abre ningun stream de audio: el bloque de muestras le
-llega por parametro. Si JARVIS corre en un NAS sin microfono, este codigo no
-llega a ejecutarse nunca y no pasa nada.
-
-Como se distingue una palmada de un ruido
------------------------------------------
-"Es volumen alto" no sirve: un portazo, la television o un golpe de martillo
-dispararian lo mismo. Lo que separa una palmada de todo eso son tres cosas a la
-vez:
-
-  1. Un ataque brusco. Una palmada empieza instantaneamente; la television
-     empieza despacio. Se mide comparando con el bloque anterior: la energia
-     tiene que multiplicarse de golpe, no subir poco a poco.
-
-  2. Un salto respecto al ruido de fondo. El umbral no es fijo, se adapta al
-     silencio de la habitacion, para que sirva en una biblioteca y en un cuarto
-     en silencio sin tocar nada.
-
-  3. Dos, y no una. Una palmada sola no activa nada: hace falta la segunda
-     dentro de un intervalo corto. El puerto queda cerrado despues, para que
-     dos palmadas separadas por un minuto no cuenten.
-
-Con las tres, un golpe seco, un portazo y el principio de una palabra quedan
-muy por debajo del umbral, y el martillo de un vecino tampoco.
-
-DONDE NO LLEGA, y conviene saberlo
-----------------------------------
-DOS PORTAZOS SEGUIDOS SI ACTIVAN A JARVIS. Dos golpes secos y cercanos son,
-para el microfono, literalmente lo mismo que dos palmadas: dos transientes
-broadband separados por menos de un segundo. Separarlos pediria mirar el
-espectro o usar un modelo entrenado, y las dos cosas pesan mas de lo que cabe
-en un detector que tiene que ser ligerisimo.
-
-Lo que SI se rechaza, y esta medido en la prueba: la television y la musica de
-fondo (que empiezan despacio y se quedan), una voz hablando, un portazo suelto,
-un golpe largo y el ruido de fondo de una habitacion con gente. Si algun dia
-molesta el caso de los dos portazos, el sitio para ajustarlo es MAX_GAP: bajarlo
-a menos de 0,4 s hace que dos palmadas bien separadas dejen de contar, a cambio
-de tener que juntarlas mas.
-
-Cuando esta DESACTIVADO
-----------------------
-Se comprueba la opcion al principio de la funcion y se sale. No se calcula
-nada: ni energia, ni umbral, ni historial. El coste de estar apagado es una
-comparacion de cadenas, y el de estar encendido unas cuentas por bloque de
-100 ms. Sin procesos duplicados, sin hilos, sin modelos pesados.
-"""
 import logging
+import os
+import sys
 import threading
 import time
+from collections import deque
+from dataclasses import dataclass, field
 
 import numpy as np
 
 log = logging.getLogger("voice.clap")
 
-# Bloques de 100 ms (1600 muestras a 16 kHz). Los tiempos van en segundos
-# reales, no en bloques, para que cambiar el tamano del bloque no rompa nada.
-
-# Cuanto tiene que subir la energia de golpe respecto al bloque anterior.
-# Por debajo de 1,8 la television y la musica tambien lo pasan; por encima de
-# 3,5 dejaria pasar ruido de fondo alto. 2,6 esta en el medio.
-SUBIDA = 2.6
-
-# Cuantas veces tiene que superar el ruido de fondo. En una habitacion
-# silenciosa el suelo es muy bajo y 4 alcanzaria; en una con ruido 8 ya no se
-# distingue. 5,5 funciona en los dos casos sin tocar nada.
-SOBRE_RUIDO = 5.5
-
-# Suelo del ruido de fondo, para que en un silencio casi digital no se detecte
-# un susurro como si fuera una palmada.
-SUELO_RUIDO = 1.5e-4
-
-# Separacion maxima entre las dos palmadas. Por debajo de 0,6 s seria casi
-# imposible (dos manos a la vez); por encima de 2,5 s ya no son "consecutivas"
-# sino dos golpes sueltos que no deberian activar nada.
-MAX_GAP = 1.1
-
-# Separacion minima. Sin esto, la cola de una palmada (que dura unos 200 ms)
-# podria contarse como la segunda.
-MIN_GAP = 0.16
-
-# Tiempo en el que se ignoran las palmadas despues de disparar, para no
-# encadenar activaciones con un aplauso.
-REFRACTARIO = 1.5
-
-# Adaptacion del suelo de ruido: baja rapido hacia el silencio y sube muy
-# Adaptacion del suelo de ruido. Baja rapido hacia el silencio, sube a
-# velocidad normal, y NUNCA sube mientras hay un pico.
-#
-# La subida lenta era un error: el suelo tardaba minutos en subirse, y en
-# una habitacion con ruido una palmada no se detectaba en diez segundos.
-# Con 0,01 se acomoda en unos segundos, que es lo que hace falta.
-#
-# Y para que subir rapido no ciegue el detector, el suelo esta CONGELADO
-# mientras hay un pico: una palmada fuerte no mueve el liston, asi que la
-# segunda palmada se sigue viendo. Ademas es lo correcto por lo fisico: el
-# suelo representa el silencio de la habitacion, y una palmada no es
-# silencio de habitacion.
-_BAJA = 0.20
-_SUBE = 0.01
+_RATE = 16000
+_WINDOW = 320  # 20 ms, aunque el motor entregue varios bloques juntos
+_SUELO_MIN = 1.5e-4
+_RMS_MIN = 0.017
+_STRONG_RMS = 0.075
+_PEAK_MIN = 0.065
+_SUBIDA = 2.1
+_SOBRE_RUIDO = 4.5
+_CAIDA = 0.23
+_COLA_MAX = 0.145
+_ENVELOPE_WINDOW = 80  # 5 ms: una tecla puede caer entre dos bloques grandes
+_MIN_ACTIVE_WINDOWS = 8
+_QUIET_RMS = 0.007
+_QUIET_BEFORE = 5
+_QUIET_AFTER = 4
+_CONFIRM_AFTER = 0.22
+MIN_GAP = 0.24
+MAX_GAP = 0.8
+REFRACTARIO = 1.35
 
 
-def _reloj() -> float:
-    """El reloj del detector, en un sitio aparte.
+@dataclass
+class _Attack:
+    onset: float
+    rms: float
+    envelope: list[float] = field(default_factory=list)
 
-    Existe para que las pruebas puedan avanzar el tiempo a voluntad en vez
-    de esperar en la realidad. Una prueba que metiese los bloques al
-    instante veria microsegundos entre dos "palmadas" separadas quince
-    bloques, y no podria comprobar nada del intervalo maximo.
-    """
-    return time.monotonic()
+    def add(self, samples: np.ndarray, rms: float) -> None:
+        self.rms = max(self.rms, rms)
+        usable = samples.size // _ENVELOPE_WINDOW * _ENVELOPE_WINDOW
+        windows = samples[:usable].reshape(-1, _ENVELOPE_WINDOW)
+        self.envelope.extend(np.sqrt(np.mean(np.square(windows), axis=1)))
+
+    def is_clap(self) -> bool:
+        # Un pico de pocos milisegundos puede ser alto. Exige energía durante
+        # unos 40 ms, también después del ataque, antes de contar la palmada.
+        threshold = max(0.008, max(self.envelope, default=0.0) * 0.16)
+        active_windows = sum(level >= threshold for level in self.envelope)
+        return self.rms >= _STRONG_RMS and active_windows >= _MIN_ACTIVE_WINDOWS
 
 
 class ClapDetector:
-    """Detecta DOS palmadas seguidas. Un solo objeto durante toda la sesion."""
+    """Confirma un ataque breve antes de contar el siguiente."""
 
     def __init__(self, enabled: bool = False, reloj=None):
         self.enabled = bool(enabled)
-        self._suelo = SUELO_RUIDO
-        self._prev = 0.0
-        self._primera = 0.0        # momento de la primera palmada, si la hay
-        self._ultimo = 0.0         # momento de la ultima palmada aceptada
-        self._refractario = 0.0    # hasta cuando no se acepta ninguna mas
         self._lock = threading.Lock()
-        self._reloj = reloj or _reloj
-        self.activaciones = 0      # contador, para las pruebas y /health
+        self._reloj = reloj or time.monotonic
+        self.activaciones = 0
+        self._reset()
 
-    # ---------------------------------------------------------------- API
+    def _reset(self):
+        self._suelo = _SUELO_MIN
+        self._prev = 0.0
+        self._primera = None
+        self._ataque = None
+        self._pendiente = None
+        self._recent: deque[float] = deque(maxlen=_QUIET_BEFORE)
+        self._refractario = 0.0
+
     def activar(self, encendido: bool) -> None:
-        """Enciende o apaga. Apagar limpia el estado, para que al volver a
-        encender no quede una palmada a medias esperando su segunda."""
         with self._lock:
             self.enabled = bool(encendido)
-            if not self.enabled:
-                self._primera = 0.0
-                self._ultimo = 0.0
-                self._refractario = 0.0
-                self._suelo = SUELO_RUIDO
-                self._prev = 0.0
+            self._reset()
 
     def reiniciar(self) -> None:
-        """Olvida la palmada pendiente. Se llama al apagar el microfono."""
+        """Olvida ataques y palmadas pendientes al silenciar el micrófono."""
         with self._lock:
-            self._primera = 0.0
-            self._ultimo = 0.0
+            self._reset()
 
     def process(self, chunk) -> bool:
-        """Bloque de muestras (float32, 16 kHz, mono). True si DOS palmadas.
-
-        Nunca lanza. Un fallo aqui no puede dejar al microfono mudo, asi que
-        cualquier excepcion se traga y se sigue con el bloque siguiente.
-        """
         if not self.enabled:
             return False
         try:
-            return self._process(chunk)
-        except Exception as e:                       # pragma: no cover
-            log.debug("clap: %s", e)
+            samples = np.asarray(chunk, dtype=np.float32).ravel()
+            now = self._reloj()
+            with self._lock:
+                if not self.enabled:
+                    return False
+                for start in range(0, samples.size, _WINDOW):
+                    end = min(start + _WINDOW, samples.size)
+                    timestamp = now - (samples.size - end) / _RATE
+                    if self._process(samples[start:end], timestamp):
+                        return True
+            return False
+        except Exception as exc:
+            log.debug("clap: %s", exc)
             return False
 
-    # ------------------------------------------------------------ interno
-    def _process(self, chunk) -> bool:
-        ahora = self._reloj()
+    def _process(self, samples, now: float) -> bool:
+        rms = float(np.sqrt(np.mean(np.square(samples))))
+        previous = self._prev
+        self._prev = rms
+        history = tuple(self._recent)
+        self._recent.append(rms)
 
-        # OJO con el orden de los cerrojos. threading.Lock NO es reentrante, y
-        # _adaptar_suelo() vuelve a coger el mismo lock. Por eso la comprobacion
-        # del refractario NO se puede hacer dentro de un "with self._lock" que
-        # luego llame al adaptador: se queda esperando el mismo cerrojo para
-        # siempre y el microfono entero se cuelga. Se lee el estado con el
-        # cerrojo puesto, se sale, y ya se adapta fuera.
-        with self._lock:
-            en_refrac = ahora < self._refractario
-
-        # La energia se calcula SIEMPRE, incluso en el refractario. Antes se
-        # pasaba un 0.0 a proposito, y eso era un fallo: el suelo de ruido
-        # bajaba a su minimo de golpe, asi que durante el segundo y medio
-        # siguientes cualquier sonido pasaba el liston. O sea, que el detector
-        # se quedaba sordo justo despues de disparar, que es cuando mas
-        #lo esté. Con la energia real, el suelo sigue a la habitacion.
-        energia = self._energia(chunk)
-
-        if en_refrac:
-            self._adaptar_suelo(energia)
+        if now < self._refractario:
+            self._adapt_noise(rms)
             return False
+        if self._pendiente is not None and now - self._pendiente >= _CONFIRM_AFTER:
+            onset = self._pendiente
+            self._pendiente = None
+            quiet_after = (*history, rms)[-_QUIET_AFTER:]
+            if self._is_quiet(quiet_after, _QUIET_AFTER) and self._count_clap(onset):
+                return True
+        if self._ataque is not None:
+            attack = self._ataque
+            if now - attack.onset <= _COLA_MAX:
+                attack.add(samples, rms)
+                if rms >= attack.rms * _CAIDA:
+                    return False
+                self._ataque = None
+                self._adapt_noise(rms)
+                if attack.is_clap():
+                    self._pendiente = attack.onset
+                return False
+            self._ataque = None
 
-        # Si la primera palmada se quedo esperando y ya paso demasiado, se
-        # olvida. Sin esto, una palmada suelta seguida de un aplauso una hora
-        # despues contarian como pareja.
-        with self._lock:
-            if self._primera and (ahora - self._primera) > MAX_GAP:
-                self._primera = 0.0
+        threshold = max(_RMS_MIN, _SOBRE_RUIDO * self._suelo, _SUBIDA * previous)
+        if rms >= threshold and self._is_quiet(history, _QUIET_BEFORE):
+            peak = float(np.max(np.abs(samples)))
+            if peak >= max(_PEAK_MIN, rms * 1.65) and samples.size > 1:
+                high = float(np.sqrt(np.mean(np.square(np.diff(samples)))))
+                if high >= rms * 0.30:
+                    attack = _Attack(now, rms)
+                    attack.add(samples, rms)
+                    self._ataque = attack
+                    return False
 
-        es_pico = (energia > self._suelo * SOBRE_RUIDO
-                   and energia > self._prev * SUBIDA)
+        self._adapt_noise(rms)
+        return False
 
-        if not es_pico:
-            self._adaptar_suelo(energia)
-            return False
+    def _adapt_noise(self, rms: float) -> None:
+        rate = 0.15 if rms < self._suelo else 0.035
+        self._suelo = max(_SUELO_MIN, self._suelo + (rms - self._suelo) * rate)
 
-        # Pico. El suelo se queda congelado a proposito: si una palmada alta
-        # subiera el liston, la segunda pasaria desapercibida. Solo se guarda
-        # la energia actual, para comparar con el bloque siguiente.
-        with self._lock:
-            self._prev = energia
+    @staticmethod
+    def _is_quiet(levels: tuple[float, ...], windows: int) -> bool:
+        energy = sum(level * level for level in levels)
+        return len(levels) == windows and energy <= windows * _QUIET_RMS ** 2
 
-        with self._lock:
-            # Segunda palmada dentro de la ventana: dos de verdad.
-            if self._primera and (ahora - self._primera) <= MAX_GAP:
-                self._primera = 0.0
-                self._ultimo = ahora
-                self._refractario = ahora + REFRACTARIO
+    def _count_clap(self, onset: float) -> bool:
+        if self._primera is not None:
+            gap = onset - self._primera
+            if gap < MIN_GAP:
+                return False
+            if gap <= MAX_GAP:
+                self._primera = None
+                self._refractario = onset + REFRACTARIO
                 self.activaciones += 1
                 log.info("Dos palmadas detectadas.")
                 return True
-
-            # Primera palmada. Se anota y se espera la segunda.
-            if not (self._ultimo and (ahora - self._ultimo) < MIN_GAP):
-                self._primera = ahora
-                self._ultimo = ahora
-                log.debug("Palmada; esperando la segunda.")
-            self._prev = energia
-            return False
-
-    def _energia(self, chunk) -> float:
-        """RMS del bloque. Barata y suficiente: el objetivo no es medir
-        volumen, es notar cuando el aire se mueve de golpe."""
-        try:
-            a = np.asarray(chunk, dtype=np.float32).ravel()
-            if a.size == 0:
-                return 0.0
-            return float(np.sqrt(np.mean(np.square(a), dtype=np.float64)))
-        except Exception:
-            return 0.0
-
-    def _adaptar_suelo(self, energia: float) -> None:
-        """El suelo sigue al silencio de la habitacion.
-
-        Baja rapido (para cogerse el silencio entre frases) y sube muy despacio
-        (para que una palmada no deje el liston tan alto que la siguiente
-        pase desapercibida).
-
-        Puede llamarse desde dentro de otra seccion que ya tenga el cerrojo
-        puesto, por eso el cerrojo se pide aparte y no se mete en un "with" que
-        la rodee: con un Lock normal, pedirlo dos veces en el mismo camino se
-        queda esperando para siempre.
-        """
-        self._lock.acquire()
-        try:
-            if energia < self._suelo:
-                self._suelo += (energia - self._suelo) * _BAJA
-            else:
-                self._suelo += (energia - self._suelo) * _SUBE
-            if self._suelo < SUELO_RUIDO:
-                self._suelo = SUELO_RUIDO
-            self._prev = energia
-        finally:
-            self._lock.release()
+        self._primera = onset
+        return False
 
 
 # ----------------------------------------------------------------------
@@ -276,19 +177,23 @@ class ClapDetector:
 _CLAVE = "jarvis_config"
 
 
+def default_enabled() -> bool:
+    return sys.platform == "win32" and bool(os.environ.get("JARVIS_USER_DATA_DIR"))
+
+
 def _leer_preferencia() -> bool:
-    """True si el señor la ha activado. False si no, o si algo falla."""
+    """Conserva la elección guardada. El escritorio Windows la trae activa."""
     try:
         import json as _js
+
         from memory import sqlite_store as _db
+
         crudo = _db.get_setting(_CLAVE, "") or ""
-        if not crudo:
-            return False
-        d = _js.loads(crudo)
-        if not isinstance(d, dict):
-            return False
-        voz = d.get("voice")
-        return bool(isinstance(voz, dict) and voz.get("clap_enabled") is True)
+        d = _js.loads(crudo) if crudo else {}
+        voz = d.get("voice") if isinstance(d, dict) else None
+        if isinstance(voz, dict) and "clap_enabled" in voz:
+            return voz["clap_enabled"] is True
+        return default_enabled()
     except Exception:
         return False
 

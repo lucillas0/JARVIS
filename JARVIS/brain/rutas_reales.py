@@ -8,6 +8,7 @@ y /live, que es justo lo que paso en el test de seguridad de este mismo pase.
     python brain/rutas_reales.py            # listado
     python brain/rutas_reales.py --json     # para otras herramientas
 """
+
 from __future__ import annotations
 
 import json
@@ -60,11 +61,23 @@ def todas_las_rutas(app) -> list[dict]:
             camino = getattr(r, "path", None)
             if isinstance(r, APIRoute) and camino:
                 metodo = ",".join(sorted(getattr(r, "methods", {"GET"})))
-                salida.append({"metodo": metodo, "ruta": prefijo + camino,
-                               "tipo": "http", "endpoint": r.endpoint.__name__})
+                salida.append(
+                    {
+                        "metodo": metodo,
+                        "ruta": prefijo + camino,
+                        "tipo": "http",
+                        "endpoint": r.endpoint.__name__,
+                    }
+                )
             elif isinstance(r, APIWebSocketRoute) and camino:
-                salida.append({"metodo": "WS", "ruta": prefijo + camino,
-                               "tipo": "ws", "endpoint": r.endpoint.__name__})
+                salida.append(
+                    {
+                        "metodo": "WS",
+                        "ruta": prefijo + camino,
+                        "tipo": "ws",
+                        "endpoint": r.endpoint.__name__,
+                    }
+                )
             else:
                 # _IncludedRouter y compañía: se baja dentro.
                 internas, sub_prefijo = _internas(r)
@@ -88,8 +101,11 @@ def main() -> int:
     for r in rutas:
         print(f"  {r['metodo']:12} {r['ruta']:46} ({r['endpoint']})")
 
-    api = [r for r in rutas if r["ruta"].startswith("/api/")
-           or r["ruta"].startswith("/automatizaciones/")]
+    api = [
+        r
+        for r in rutas
+        if r["ruta"].startswith("/api/") or r["ruta"].startswith("/automatizaciones/")
+    ]
     auto = [r for r in rutas if r["tipo"] == "ws"]
     print(f"\n  de las que son de API: {len(api)}")
     print(f"  websockets: {len(auto)}")

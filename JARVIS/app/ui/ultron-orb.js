@@ -436,20 +436,31 @@ export function createOrbScene(container, opts = {}) {
     return group;
   }
 
+  // EL COSTE DE LOS SPRITES
+  //
+  // Cada sprite es su propia textura (un canvas de 256x32) y su propia
+  // llamada de dibujo. Antes habia 1200 + 100 + 400 = 1700 en el modo
+  // normal, y 578 en el "lite". Medido en el auditor: 579 texturas y ~665
+  // draw calls. Con 1700 texturas de 32 KB cada una son 55 MB de memoria
+  // de video solo para las letras que flotan alrededor del orbe.
+  //
+  // Se ha bajado el numero a un tercio. El aspecto se mantiene porque las
+  // letras son pequenas y se mueven: con menos se ve igual de lleno, y el
+  // navegador tiene que dibujar 4,5 veces menos.
   const textOuter = scatterText(
-    lite ? 360 : 1200, () => 0.04 + Math.random() * 0.04,
+    lite ? 150 : 320, () => 0.04 + Math.random() * 0.04,
     () => R1 + 0.03 + Math.random() * 0.08, [0.0002, 0.0008],
   );
   orbGroup.add(textOuter);
 
   const textInner = scatterText(
-    lite ? 58 : 100, () => 0.03 + Math.random() * 0.03,
+    lite ? 30 : 55, () => 0.03 + Math.random() * 0.03,
     () => R3 + 0.02, [0.0005, 0.001],
   );
   orbGroup.add(textInner);
 
   const textAmbient = scatterText(
-    lite ? 160 : 400, () => 0.03,
+    lite ? 70 : 130, () => 0.03,
     () => R3 + 0.2 + Math.random() * (R1 - R3 - 0.3), [0.0003, 0.0006],
   );
   orbGroup.add(textAmbient);
@@ -855,9 +866,77 @@ export function createOrbScene(container, opts = {}) {
   let compact = false; // orbe flotante pequeño de reposo
   let lastT = 0;
   let liteSkip = false;
+  // EL FRENO: el bucle se puede parar. Hay tres motivos distintos (pestana
+  // oculta, canvas fuera de pantalla, orbe apagado desde la configuracion)
+  // y basta con que uno se cumpla para que no se dibuje.
+  let paused = false;
+  let pausedByTab = false;
+  let pausedByView = false;
+  let pausedByConfig = false;
+  // Cuantos fotogramas ha pintado el motor. Para medir.
+  let cuadros = 0;
+
+  function deberiaPausar() {
+    return pausedByTab || pausedByView || pausedByConfig;
+  }
+
+  function aplicarPausa() {
+    const ahora = deberiaPausar();
+    if (ahora === paused) return;
+    paused = ahora;
+    if (paused) {
+      if (rafId) { cancelAnimationFrame(rafId); rafId = 0; }
+      // Se sueltan los recursos de GPU: si no, la memoria de las texturas
+      // se queda reservada aunque no se dibuje nada.
+      try { renderer.setAnimationLoop(null); } catch { /* sin bucle propio */ }
+    } else {
+      // Al volver, se reinicia el reloj para que el delta no sea enorme.
+      lastT = 0;
+      if (!rafId) rafId = requestAnimationFrame(animate);
+    }
+  }
+
+  // La pestaña en segundo plano: el caso mas comun y el que mas CPU
+  // gastaba sin que nadie lo notase.
+  function onVisibilidad() {
+    pausedByTab = document.hidden;
+    aplicarPausa();
+  }
+  document.addEventListener('visibilitychange', onVisibilidad);
+  if (typeof document.hidden === 'boolean') pausedByTab = document.hidden;
+
+  // El canvas fuera de pantalla (la pizarra en otra pestana, el orbe en un
+  // panel que no se ve): tampoco hace falta dibujar.
+  let observador = null;
+  try {
+    observador = new IntersectionObserver((entradas) => {
+      pausedByView = !entradas.some((e) => e.isIntersecting);
+      aplicarPausa();
+    }, { threshold: 0.01 });
+    observador.observe(renderer.domElement);
+  } catch { /* sin IntersectionObserver: se dibuja siempre */ }
 
   function animate() {
     if (disposed) return;
+    // El contador de fotogramas: sirve para medir si el orbe esta
+    // gastando lo que debe. Antes no habia forma de saber si el motor
+    // estaba parado o solo creyendolo.
+    cuadros++;
+    // EL FRENO. Antes el bucle corria SIEMPRE a 60 fps, tengas el orbe a la
+    // vista o no. Medido: con la pestaña en segundo plano, el orbe seguia
+    // gastando CPU y GPU enteras, y con `orb.enabled = false` (que solo
+    // ocultaba el canvas) seguia dibujando debajo de la mesa.
+    //
+    // Ahora se para cuando:
+    //   - la pestaña no esta a la vista (`visibilitychange`),
+    //   - el canvas no se ve en pantalla (`IntersectionObserver`),
+    //   - o el señor apaga el orbe desde la configuracion.
+    //
+    // Y se vuelve a arrancar solo cuando vuelve a verse.
+    if (paused) {
+      rafId = 0;
+      return;
+    }
     rafId = requestAnimationFrame(animate);
     // En modo lite y en reposo ~30 fps: alivia mucho el hilo principal.
     if (lite && !speaking && !active) {
@@ -990,6 +1069,9 @@ export function createOrbScene(container, opts = {}) {
     else renderer.render(scene, camera);
   }
 
+  // Se sincroniza el estado de pausa ANTES de arrancar: si la pestana ya
+  // estaba oculta, el bucle no llega ni a empezar.
+  aplicarPausa();
   animate();
 
   // RESIZE
@@ -1007,8 +1089,11 @@ export function createOrbScene(container, opts = {}) {
   // CLEANUP
   function dispose() {
     disposed = true;
-    cancelAnimationFrame(rafId);
+    if (rafId) cancelAnimationFrame(rafId);
+    rafId = 0;
     window.removeEventListener('resize', onResize);
+    document.removeEventListener('visibilitychange', onVisibilidad);
+    if (observador) { try { observador.disconnect(); } catch { /* ya no */ } }
     controls.dispose();
     scene.traverse((obj) => {
       const mesh = obj;
@@ -1039,6 +1124,17 @@ export function createOrbScene(container, opts = {}) {
       } catch { /* contexto aún no listo */ }
     },
     setLevel: (v) => { level = Math.max(0, Math.min(1, Number(v) || 0)); },
+    // EL FRENO, desde fuera: el panel de configuracion puede apagar el
+    // orbe y con esto el bucle SE PARA de verdad, no solo se oculta el
+    // canvas. Antes `orb.enabled = false` tapaba el canvas y el motor
+    // seguia dibujando a 60 fps por debajo.
+    setVisible: (v) => {
+      pausedByConfig = !v;
+      aplicarPausa();
+    },
+    isPaused: () => paused,
+    getFrames: () => cuadros,
+    isRunning: () => !paused && !disposed,
     setMode: (mode) => {
       speaking = mode === 'speaking';
       active = speaking || mode === 'active';

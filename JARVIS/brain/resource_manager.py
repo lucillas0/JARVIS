@@ -31,13 +31,14 @@ disponibles o están viejas, el estado es `desconocido`, y en `desconocido` se
 aplica la política conservadora (concurrencia mínima) y se dice por qué. Nunca
 se interpreta "no sé" como "todo bien".
 """
+
 from __future__ import annotations
 
 import json
 import logging
 import threading
 import time
-from typing import Callable, Optional
+from collections.abc import Callable
 
 from memory import sqlite_store as db
 
@@ -73,22 +74,62 @@ CONCURRENCIA_POR_NIVEL = {
     "critico": 1,
     "alto": 1,
     "medio": 2,
-    "bajo": None,          # None = la que el señor configuró (sin tocar)
-    "desconocido": 1,      # sin datos, lo prudente es lo mínimo
+    "bajo": None,  # None = la que el señor configuró (sin tocar)
+    "desconocido": 1,  # sin datos, lo prudente es lo mínimo
 }
 
 # Si el nivel es 'medio' o peor, un trabajo de prioridad BAJA espera en cola.
 PRIORIDADES_DE_ESPERA = (25,)
 
-_emit: Optional[Callable] = None
-_medir: Optional[Callable] = None
-_estado = {"nivel": "desconocido", "desde": 0.0, "concurrencia": None,
-           "motivo": "sin medir todavía", "metricas": {},
-           "tranquilo_desde": 0.0}
+_emit: Callable | None = None
+_medir: Callable | None = None
+_estado = {
+    "nivel": "desconocido",
+    "desde": 0.0,
+    "concurrencia": None,
+    "motivo": "sin medir todavía",
+    "metricas": {},
+    "tranquilo_desde": 0.0,
+}
 
 
-def conectar(emit: Optional[Callable] = None,
-             medir: Optional[Callable] = None) -> None:
+_hilo_revisor = None
+
+
+def _bucle_revisar(intervalo: float = 60.0) -> None:
+    """Revisa los recursos cada minuto.
+
+    ANTES: `revisar()` se llamaba UNA VEZ al arrancar del contenedor y a
+    mano desde el panel. Los limites se calculaban al arrancar y se
+    quedaban congelados: si subia la RAM, JARVIS no se enteraba nunca.
+
+    AHORA: hay un hilo que lo revisa solo, y decide cada minuto.
+    """
+    import time as _t
+
+    while True:
+        try:
+            revisar()
+        except Exception as exc:
+            log.debug("revisor de recursos: %s", exc)
+        _t.sleep(max(10.0, intervalo))
+
+
+def arrancar_revisor(intervalo: float = 60.0) -> None:
+    """Arranca el hilo que revisa los recursos (una sola vez)."""
+    global _hilo_revisor
+    if _hilo_revisor and _hilo_revisor.is_alive():
+        return
+    _hilo_revisor = threading.Thread(
+        target=_bucle_revisar,
+        kwargs={"intervalo": intervalo},
+        daemon=True,
+        name="recurso-revisor",
+    )
+    _hilo_revisor.start()
+
+
+def conectar(emit: Callable | None = None, medir: Callable | None = None) -> None:
     """Se engancha al Event Bus y, si se quiere, a una fuente de medidas propia.
 
     Lo normal es usar `command/centers.recursos()`. El parámetro `medir` existe
@@ -126,8 +167,15 @@ def metricas(forzar: bool = True) -> dict:
     edad = max(0.0, time.time() - ahora)
     obsoleta = edad > MAX_EDAD_METRICA
 
-    salida = {"ts": ahora, "edad_s": round(edad, 1), "obsoleta": obsoleta,
-              "cpu": None, "ram": None, "disco": None, "gpu": {"available": False}}
+    salida = {
+        "ts": ahora,
+        "edad_s": round(edad, 1),
+        "obsoleta": obsoleta,
+        "cpu": None,
+        "ram": None,
+        "disco": None,
+        "gpu": {"available": False},
+    }
     motivos = []
 
     def _m(clave, valor, unidad="%", extra=None):
@@ -136,8 +184,10 @@ def metricas(forzar: bool = True) -> dict:
             motivos.append(f"{clave}: sin sensor")
             return
         if obsoleta:
-            salida[clave] = {"available": False,
-                             "motivo": f"medida de hace {edad:.0f}s: no se usa"}
+            salida[clave] = {
+                "available": False,
+                "motivo": f"medida de hace {edad:.0f}s: no se usa",
+            }
             motivos.append(f"{clave}: obsoleta")
             return
         item = {"available": True, "valor": float(valor), "unidad": unidad}
@@ -145,19 +195,36 @@ def metricas(forzar: bool = True) -> dict:
             item.update(extra)
         salida[clave] = item
 
-    cpu = (crudo.get("cpu") or {})
+    cpu = crudo.get("cpu") or {}
     _m("cpu", cpu.get("porcentaje"), extra={"nucleos": cpu.get("nucleos")})
-    ram = (crudo.get("ram") or {})
-    _m("ram", ram.get("porcentaje"),
-       extra={"disponible_gb": ram.get("disponible_gb"),
-              "total_gb": ram.get("total_gb")})
+    ram = crudo.get("ram") or {}
+    _m(
+        "ram",
+        ram.get("porcentaje"),
+        extra={
+            "disponible_gb": ram.get("disponible_gb"),
+            "total_gb": ram.get("total_gb"),
+        },
+    )
     discos = crudo.get("discos") or []
     libres = [(d.get("libre_gb") or 0) for d in discos if isinstance(d, dict)]
     if libres:
         peor = min(libres)
-        _m("disco", 100.0 - (peor / max(1.0, sum(
-            (d.get("total_gb") or 0) for d in discos if isinstance(d, dict))) * 100.0),
-           extra={"peor_libre_gb": peor})
+        _m(
+            "disco",
+            100.0
+            - (
+                peor
+                / max(
+                    1.0,
+                    sum(
+                        (d.get("total_gb") or 0) for d in discos if isinstance(d, dict)
+                    ),
+                )
+                * 100.0
+            ),
+            extra={"peor_libre_gb": peor},
+        )
     gpu = crudo.get("gpu") or {}
     salida["gpu"] = gpu if isinstance(gpu, dict) else {"available": False}
     if motivos:
@@ -168,22 +235,29 @@ def metricas(forzar: bool = True) -> dict:
 # --------------------------------------------------------------------------- #
 # Evaluación
 # --------------------------------------------------------------------------- #
-def evaluar(m: Optional[dict] = None) -> dict:
+def evaluar(m: dict | None = None) -> dict:
     """Qué nivel de presión hay y por qué. No cambia nada todavía."""
     m = m if m is not None else metricas()
     razones: list[str] = []
 
     if m.get("obsoleta"):
-        return {"nivel": "desconocido",
-                "motivo": f"las medidas tienen {m.get('edad_s')}s: no se fían",
-                "metricas": m, "razones": ["medidas obsoletas"]}
+        return {
+            "nivel": "desconocido",
+            "motivo": f"las medidas tienen {m.get('edad_s')}s: no se fían",
+            "metricas": m,
+            "razones": ["medidas obsoletas"],
+        }
 
-    disponibles = [k for k in ("cpu", "ram", "disco") if (m.get(k) or {}).get("available")]
+    disponibles = [
+        k for k in ("cpu", "ram", "disco") if (m.get(k) or {}).get("available")
+    ]
     if not disponibles:
-        return {"nivel": "desconocido",
-                "motivo": "no hay ninguna métrica disponible",
-                "metricas": m,
-                "razones": m.get("avisos", ["sin métricas"])}
+        return {
+            "nivel": "desconocido",
+            "motivo": "no hay ninguna métrica disponible",
+            "metricas": m,
+            "razones": m.get("avisos", ["sin métricas"]),
+        }
 
     peor = "bajo"
     for clave in ("ram", "cpu", "disco"):
@@ -205,21 +279,30 @@ def evaluar(m: Optional[dict] = None) -> dict:
         razones.append(f"{clave} al {valor:.0f}% ({nivel})")
 
     if not razones:
-        return {"nivel": "bajo", "motivo": f"todo tranquilo ({', '.join(disponibles)})",
-                "metricas": m, "razones": ["sin presión"]}
+        return {
+            "nivel": "bajo",
+            "motivo": f"todo tranquilo ({', '.join(disponibles)})",
+            "metricas": m,
+            "razones": ["sin presión"],
+        }
 
     # La RAM manda sobre el resto: es la que tumba el proceso.
-    ram = (m.get("ram") or {})
+    ram = m.get("ram") or {}
     if ram.get("available") and float(ram["valor"]) >= UMBRALES["ram"]["alto"]:
         for otra in ("cpu", "disco"):
             if not razones[0].startswith(otra):
                 break
-        if not razones[0].startswith("ram"):
-            # Si la CPU también va mal, el nivel es el peor de los dos.
-            if NIVELES.index(peor) < NIVELES.index("alto"):
-                peor = "alto"
-    return {"nivel": peor, "motivo": "; ".join(razones),
-            "metricas": m, "razones": razones}
+        # Si la CPU también va mal, el nivel es el peor de los dos.
+        if not razones[0].startswith("ram") and NIVELES.index(peor) < NIVELES.index(
+            "alto"
+        ):
+            peor = "alto"
+    return {
+        "nivel": peor,
+        "motivo": "; ".join(razones),
+        "metricas": m,
+        "razones": razones,
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -227,7 +310,6 @@ def evaluar(m: Optional[dict] = None) -> dict:
 # --------------------------------------------------------------------------- #
 def revisar(forzar: bool = True) -> dict:
     """Mide, decide y aplica. Devuelve qué se decidió y por qué."""
-    global _estado
     ahora = time.time()
     m = metricas(forzar=forzar)
     v = evaluar(m)
@@ -243,16 +325,29 @@ def revisar(forzar: bool = True) -> dict:
                 # Todavía no se ha estabilizado: se mantiene el nivel malo, pero
                 # se anota que va mejorando.
                 nivel_real = anterior
-                motivo = (f"se está recuperando pero sin estabilizar "
-                          f"({SEGUNDOS_ESTABILIZACION - int(ahora - _estado['desde'])}s "
-                          f"para confirmar): {v['motivo']}")
-                return {"ok": True, "nivel": anterior, "cambio": False,
-                        "motivo": motivo, "metricas": m, "concurrencia": None}
+                motivo = (
+                    f"se está recuperando pero sin estabilizar "
+                    f"({SEGUNDOS_ESTABILIZACION - int(ahora - _estado['desde'])}s "
+                    f"para confirmar): {v['motivo']}"
+                )
+                return {
+                    "ok": True,
+                    "nivel": anterior,
+                    "cambio": False,
+                    "motivo": motivo,
+                    "metricas": m,
+                    "concurrencia": None,
+                }
             if not _ya_estabilizado(m):
                 nivel_real = anterior
-                return {"ok": True, "nivel": anterior, "cambio": False,
-                        "motivo": "recuperación sin confirmar: se espera",
-                        "metricas": m, "concurrencia": None}
+                return {
+                    "ok": True,
+                    "nivel": anterior,
+                    "cambio": False,
+                    "motivo": "recuperación sin confirmar: se espera",
+                    "metricas": m,
+                    "concurrencia": None,
+                }
             # Recuperado y estable. OJO: aquí hay que fijar `nivel_real`; si
             # no, la comprobación de "ha cambiado" de abajo usa una variable
             # que nunca se asignó en esta rama y revienta con NameError,
@@ -267,22 +362,36 @@ def revisar(forzar: bool = True) -> dict:
             _estado["desde"] = ahora
         objetivo = CONCURRENCIA_POR_NIVEL.get(nivel_real)
         antes_conc = _estado["concurrencia"]
-        _estado.update({"nivel": nivel_real, "motivo": motivo, "metricas": m,
-                        "desde": _estado["desde"] if nivel_real == anterior else ahora})
+        _estado.update(
+            {
+                "nivel": nivel_real,
+                "motivo": motivo,
+                "metricas": m,
+                "desde": _estado["desde"] if nivel_real == anterior else ahora,
+            }
+        )
 
-    cambio = (nivel_real != anterior) or (objetivo is not None and objetivo != antes_conc)
+    cambio = (nivel_real != anterior) or (
+        objetivo is not None and objetivo != antes_conc
+    )
     if cambio:
         _estado["concurrencia"] = objetivo
         _registrar(motivo, anterior, nivel_real, antes_conc, objetivo, m)
         _publica(nivel_real, motivo, objetivo)
-    return {"ok": True, "nivel": nivel_real, "cambio": cambio, "motivo": motivo,
-            "concurrencia": objetivo,
-            "concurrencia_previa": antes_conc, "metricas": m}
+    return {
+        "ok": True,
+        "nivel": nivel_real,
+        "cambio": cambio,
+        "motivo": motivo,
+        "concurrencia": objetivo,
+        "concurrencia_previa": antes_conc,
+        "metricas": m,
+    }
 
 
 def _ya_estabilizado(m: dict) -> bool:
     """¿Los recursos llevan un rato tranquilo? Mira la RAM, que es la manda."""
-    ram = (m.get("ram") or {})
+    ram = m.get("ram") or {}
     if not ram.get("available"):
         return False
     return float(ram["valor"]) < UMBRALES["ram"]["bajo"] - HISTERESIS
@@ -327,23 +436,36 @@ def puede_empezar(prioridad: int) -> dict:
     try:
         import agent_manager as am
 
-        en_vuelo = len([t for t in am.trabajos_activos()
-                        if t["estado"] == "ejecutando"])
-    except Exception:  # noqa: BLE001
-        pass
+        en_vuelo = len(
+            [t for t in am.trabajos_activos() if t["estado"] == "ejecutando"]
+        )
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "resource_manager.py.modulo")
 
     if en_vuelo < actual:
-        return {"ok": True, "motivo": f"hay hueco ({en_vuelo}/{actual})",
-                "nivel": n, "restricciones": []}
+        return {
+            "ok": True,
+            "motivo": f"hay hueco ({en_vuelo}/{actual})",
+            "nivel": n,
+            "restricciones": [],
+        }
     if n in ("critico", "alto") and int(prioridad) in PRIORIDADES_DE_ESPERA:
-        return {"ok": False,
-                "motivo": f"memoria/CPU al límite y este trabajo es de prioridad "
-                          f"baja: espera a que se libere ({motivo})",
-                "nivel": n, "restricciones": ["aplazado"]}
-    return {"ok": True,
-            "motivo": f"va con restricción: se permite aunque la carga esté alta "
-                      f"porque es prioritario (nivel {n})",
-            "nivel": n, "restricciones": ["concurrencia_reducida"]}
+        return {
+            "ok": False,
+            "motivo": f"memoria/CPU al límite y este trabajo es de prioridad "
+            f"baja: espera a que se libere ({motivo})",
+            "nivel": n,
+            "restricciones": ["aplazado"],
+        }
+    return {
+        "ok": True,
+        "motivo": f"va con restricción: se permite aunque la carga esté alta "
+        f"porque es prioritario (nivel {n})",
+        "nivel": n,
+        "restricciones": ["concurrencia_reducida"],
+    }
 
 
 def modelo_alternativo() -> dict:
@@ -359,9 +481,9 @@ def modelo_alternativo() -> dict:
     tiene_gemini = bool(getattr(Config, "GEMINI_API_KEY", ""))
     return {
         "hay_alternativa": tiene_groq or tiene_gemini,
-        "proveedores_disponibles": [p for p, ok in
-                                    (("groq", tiene_groq), ("gemini", tiene_gemini))
-                                    if ok],
+        "proveedores_disponibles": [
+            p for p, ok in (("groq", tiene_groq), ("gemini", tiene_gemini)) if ok
+        ],
         "nota": "el AI Gateway decide; una petición ya empezada no cambia de modelo",
     }
 
@@ -379,9 +501,13 @@ def modo_degradado() -> dict:
             falta.append(clave.upper())
     if not _hay_modelos():
         falta.append("proveedor de modelos")
-    return {"degradado": bool(falta), "falta": falta,
-            "como_se_sigue": ("todo lo que no dependa de eso" if falta
-                              else "sin necesidad")}
+    return {
+        "degradado": bool(falta),
+        "falta": falta,
+        "como_se_sigue": (
+            "todo lo que no dependa de eso" if falta else "sin necesidad"
+        ),
+    }
 
 
 def _hay_modelos() -> bool:
@@ -389,7 +515,7 @@ def _hay_modelos() -> bool:
         from config import Config
 
         return bool(Config.has_any_key())
-    except Exception:  # noqa: BLE001
+    except Exception:
         return False
 
 
@@ -413,11 +539,11 @@ def estado() -> dict:
 
 
 def decisiones(limite: int = 20) -> list[dict]:
-    with _candado:
-        with db.get_conn() as c:
-            filas = c.execute(
-                "SELECT * FROM resource_decisions ORDER BY at DESC LIMIT ?",
-                (max(1, min(200, limite)),)).fetchall()
+    with _candado, db.get_conn() as c:
+        filas = c.execute(
+            "SELECT * FROM resource_decisions ORDER BY at DESC LIMIT ?",
+            (max(1, min(200, limite)),),
+        ).fetchall()
     salida = []
     for f in filas:
         d = dict(f)
@@ -429,23 +555,33 @@ def decisiones(limite: int = 20) -> list[dict]:
     return salida
 
 
-def _registrar(motivo: str, anterior: str, nuevo: str, conc_antes,
-               conc_despues, metricas: dict) -> None:
+def _registrar(
+    motivo: str, anterior: str, nuevo: str, conc_antes, conc_despues, metricas: dict
+) -> None:
     """Deja constancia de la decisión: qué cambió, de qué valor a cuál y por qué."""
     try:
-        with _candado:
-            with db.get_conn() as c:
-                c.execute(
-                    "INSERT INTO resource_decisions (at, motivo, valor_anterior, "
-                    "valor_nuevo, estado, metricas) VALUES (?,?,?,?,?,?)",
-                    (time.time(), motivo[:300], str(anterior), str(nuevo),
-                     str(nuevo), json.dumps(
-                         {k: (metricas.get(k) or {}).get("valor")
-                          for k in ("cpu", "ram", "disco")
-                          if (metricas.get(k) or {}).get("available")},
-                         ensure_ascii=False)))
-                c.commit()
-    except Exception as exc:  # noqa: BLE001
+        with _candado, db.get_conn() as c:
+            c.execute(
+                "INSERT INTO resource_decisions (at, motivo, valor_anterior, "
+                "valor_nuevo, estado, metricas) VALUES (?,?,?,?,?,?)",
+                (
+                    time.time(),
+                    motivo[:300],
+                    str(anterior),
+                    str(nuevo),
+                    str(nuevo),
+                    json.dumps(
+                        {
+                            k: (metricas.get(k) or {}).get("valor")
+                            for k in ("cpu", "ram", "disco")
+                            if (metricas.get(k) or {}).get("available")
+                        },
+                        ensure_ascii=False,
+                    ),
+                ),
+            )
+            c.commit()
+    except Exception as exc:
         log.warning("no pude registrar la decisión de recursos: %s", exc)
 
 
@@ -453,22 +589,50 @@ def _publica(nivel: str, motivo: str, concurrencia) -> None:
     if _emit is None:
         return
     try:
-        _emit({"type": "resource.decision", "nivel": nivel, "motivo": motivo,
-               "concurrencia": concurrencia})
-    except Exception as exc:  # noqa: BLE001
+        _emit(
+            {
+                "type": "resource.decision",
+                "nivel": nivel,
+                "motivo": motivo,
+                "concurrencia": concurrencia,
+            }
+        )
+    except Exception as exc:
         log.debug("no pude publicar la decisión: %s", exc)
 
 
-def _registrar_en() -> None:
-    pass
+def _registrar_en(donde: str = "") -> None:
+    """Deja constancia de POR QUE se ha tomado una decision.
+
+    Antes era un `pass`: existia, no la llamaba nadie, y las decisiones se
+    guardaban sin saber en que momento se tomaron, lo que hacia imposible
+    reconstruir por que el limite habia cambiado.
+    """
+    if not donde:
+        return
+    try:
+        from memory import sqlite_store as db
+
+        db.add_audit(
+            "resource_manager", {"motivo": donde}, "low", None, "success", "auto"
+        )
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "resource_manager.py.modulo")
 
 
 if __name__ == "__main__":
     print("RESOURCE MANAGER · prueba rápida")
-    conectar(medir=lambda: {"ts": time.time(), "cpu": {"porcentaje": 95},
-                            "ram": {"porcentaje": 93, "disponible_gb": 1},
-                            "discos": [{"libre_gb": 5, "total_gb": 100}],
-                            "gpu": {"available": False}})
+    conectar(
+        medir=lambda: {
+            "ts": time.time(),
+            "cpu": {"porcentaje": 95},
+            "ram": {"porcentaje": 93, "disponible_gb": 1},
+            "discos": [{"libre_gb": 5, "total_gb": 100}],
+            "gpu": {"available": False},
+        }
+    )
     r = revisar()
     print("  nivel:", r["nivel"], "| concurrencia:", r["concurrencia"])
     print("  motivo:", r["motivo"])

@@ -12,6 +12,7 @@ toma por un bug, se "arregla" una cosa que funcionaba.
 
     python test_tiempos_respuesta.py
 """
+
 from __future__ import annotations
 
 import os
@@ -19,6 +20,8 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+
+from errores import silenciado
 
 BRAIN = Path(__file__).resolve().parent
 sys.path.insert(0, str(BRAIN))
@@ -79,7 +82,7 @@ def comprobar_sin_powershell() -> bool:
         st.perf_advisor_handler({})
         st.health_overview_handler({})
         return True
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         print(f"      {type(exc).__name__}: {exc}")
         return False
     finally:
@@ -102,8 +105,8 @@ def main_() -> int:
         for msg in CASOS:
             try:
                 main.handle_user_message(msg, "text", broadcast=False)
-            except Exception:
-                pass
+            except Exception as _exc:
+                silenciado(_exc, "test_tiempos_respuesta.py.main_")
 
     filas = []
     for msg in CASOS:
@@ -112,8 +115,8 @@ def main_() -> int:
         t0 = time.monotonic()
         try:
             main.handle_user_message(msg, "text", broadcast=False)
-        except Exception:
-            pass
+        except Exception as _exc:
+            silenciado(_exc, "test_tiempos_respuesta.py.main_")
         filas.append((time.monotonic() - t0, msg))
 
     filas.sort(reverse=True)
@@ -123,14 +126,20 @@ def main_() -> int:
         print(f"      {dt * 1000:8.1f} ms  {msg[:40]!r}{marca}")
 
     lentos = [(d, m) for d, m in filas if d > TOPE_S]
-    comprobar(not lentos,
-              f"ningún mensaje pasa de {TOPE_S * 1000:.0f} ms "
-              f"({len(lentos)} lentos de {len(filas)})")
-    comprobar(filas and filas[-1][0] < TOPE_S,
-              f"y el más rápido de todos está en {filas[-1][0] * 1000:.0f} ms")
-    comprobar(comprobar_sin_powershell(),
-              "las consultas de Windows devuelven vacío si no hay PowerShell "
-              "(como en Docker) en vez de reventar")
+    comprobar(
+        not lentos,
+        f"ningún mensaje pasa de {TOPE_S * 1000:.0f} ms "
+        f"({len(lentos)} lentos de {len(filas)})",
+    )
+    comprobar(
+        filas and filas[-1][0] < TOPE_S,
+        f"y el más rápido de todos está en {filas[-1][0] * 1000:.0f} ms",
+    )
+    comprobar(
+        comprobar_sin_powershell(),
+        "las consultas de Windows devuelven vacío si no hay PowerShell "
+        "(como en Docker) en vez de reventar",
+    )
 
     print()
     if fallos:
@@ -138,8 +147,10 @@ def main_() -> int:
         for f in fallos:
             print(f"  · {f}")
         return 1
-    print(f"RESPUESTAS EN SU PLAZO: {len(filas)} mensajes, "
-          f"el más lento {filas[0][0] * 1000:.0f} ms.")
+    print(
+        f"RESPUESTAS EN SU PLAZO: {len(filas)} mensajes, "
+        f"el más lento {filas[0][0] * 1000:.0f} ms."
+    )
     return 0
 
 

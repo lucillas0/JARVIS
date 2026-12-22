@@ -1,0 +1,72 @@
+/* =============================================================================
+   JARVIS · los tokens del sistema visual
+   =============================================================================
+   Este fichero es LA paleta de JARVIS. Los tres sitios donde se ve la
+   interfaz (el centro de mando en /live, la pizarra y la isla de la app de
+   escritorio) lo leen, para que el mismo color sea el mismo en los tres y
+   no haya que cambiarlo en tres sitios cada vez que se toca.
+
+   ANTES: cada pantalla tenia su propia paleta, escrita a mano.
+   - live.css:      26 colores distintos, 25 variables
+   - overlay.css:   42 colores distintos, 6 variables  (y otros nombres)
+   - styles.css:    12 colores distintos, 0 variables  (hex sueltos)
+
+   Y los mismos tonos repetidos dozens de veces en cada fichero, con
+   derivas: el gris del texto secundario era #9fb0c9 en una pantalla y
+   rgba(200,215,230,.55) en otra, para el mismo color.
+
+   AHORA: la paleta vive aqui, una sola vez. Cada pantalla la usa con
+   `var(--t-...)`. Los valores NO han cambiado: es la misma paleta, puesta
+   en un sitio, para que no se pueda desincronizar.
+
+   OJO: cambiar un token aqui cambia las tres pantallas a la vez. Eso es
+   justo lo que se quiere, pero conviene saberlo antes de tocar un color.
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  /* --- Los fondos, de mas profundo a mas cercano --- */
+  --t-fondo:        #070a11;
+  --t-panel:        #0c111b;
+  --t-panel-2:      #111827;
+  --t-panel-3:      #151d2e;
+
+  /* --- Las lineas --- */
+  --t-linea:        #1e293b;
+  --t-linea-suave:  rgba(30, 41, 59, .55);
+
+  /* --- La tinta: de mas clara a mas apagada --- */
+  --t-texto:        #e6edf8;
+  --t-texto-2:      #9fb0c9;
+  /* El texto apagado. Antes era #64748b, que daba 4,16:1 sobre el fondo y
+     3,97:1 sobre el panel: por debajo del 4,5:1 que pide WCAG AA. Medido
+     con la formula de la propia norma. Este da 5,58 / 5,33 / 5,00 sobre
+     fondo / panel / panel-2, y sigue leyendose como texto secundario. */
+  --t-texto-3:      #7a89a1;
+
+  /* --- El acento y los estados --- */
+  --t-acento:       #38bdf8;
+  --t-acento-suave: rgba(56, 189, 248, .12);
+  --t-ok:           #34d399;
+  --t-ok-suave:     rgba(52, 211, 153, .13);
+  --t-aviso:        #fbbf24;
+  --t-aviso-suave:  rgba(251, 191, 36, .13);
+  --t-error:        #f87171;
+  --t-error-suave:  rgba(248, 113, 113, .13);
+  --t-violeta:      #a78bfa;
+
+  /* --- Las formas --- */
+  --t-radio:        12px;
+  --t-radio-s:      8px;
+  --t-radio-l:      18px;
+
+  /* --- La tipografia --- */
+  --t-ui:   "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --t-mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+
+  /* --- Las medidas de la interfaz (las del menu lateral) --- */
+  --t-alto:         58px;
+  --t-ancho-nav:    216px;
+  --t-ancho-lateral: 320px;
+}

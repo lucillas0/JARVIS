@@ -30,26 +30,86 @@ Que protege y que no:
 
 from __future__ import annotations
 
+import hashlib
 import hmac
 import logging
 import os
 import secrets
 import time
 from pathlib import Path
-from typing import Iterable
 
 log = logging.getLogger("auth")
 
 _TOKEN_CACHE: dict[str, str] = {}
 
+_ACCESO_CACHE: dict[str, object] = {"existe": None, "hash": None}
+
 
 def token_path() -> Path:
-    """Donde vive el token. En DATA_DIR, que es lo unico persistente."""
+    """Donde vive el token de sesion interno. En DATA_DIR, que es lo unico persistente."""
     try:
         from config import DATA_DIR
+
         return Path(DATA_DIR) / "jarvis.token"
     except Exception:
         return Path(os.path.expanduser("~")) / ".jarvis" / "jarvis.token"
+
+
+def acceso_path() -> Path:
+    """Donde vive la contraseña de acceso creada por el usuario."""
+    try:
+        from config import DATA_DIR
+
+        return Path(DATA_DIR) / "acceso.pw"
+    except Exception:
+        return Path(os.path.expanduser("~")) / ".jarvis" / "acceso.pw"
+
+
+def acceso_ya_configurado() -> bool:
+    """True si el usuario ya definio su contraseña de acceso."""
+    try:
+        ruta = acceso_path()
+        if ruta.is_file():
+            return True
+    except Exception as exc:
+        log.debug("no se pudo comprobar si ya hay acceso configurado: %s", exc)
+    return False
+
+
+def establecer_acceso(password: str) -> None:
+    """Guarda la contraseña de acceso (primera vez). Hash con salt, solo lectura para el propietario."""
+    ruta = acceso_path()
+    salt = secrets.token_bytes(16)
+    pwd_hash = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100_000)
+    try:
+        ruta.parent.mkdir(parents=True, exist_ok=True)
+        ruta.write_bytes(salt + pwd_hash)
+        try:
+            os.chmod(ruta, 0o600)
+        except OSError:
+            pass
+    except OSError as exc:
+        log.error("no se pudo guardar la contraseña de acceso en %s: %s", ruta, exc)
+        raise
+    _ACCESO_CACHE["existe"] = True
+    _ACCESO_CACHE["hash"] = ruta.read_bytes()
+
+
+def verificar_acceso(password: str) -> bool:
+    """Comprueba la contraseña de acceso en tiempo constante."""
+    try:
+        ruta = acceso_path()
+        if not ruta.is_file():
+            return False
+        data = ruta.read_bytes()
+        if len(data) < 17:
+            return False
+        salt = data[:16]
+        pwd_hash = data[16:]
+        check = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, 100_000)
+        return hmac.compare_digest(check, pwd_hash)
+    except Exception:
+        return False
 
 
 def token() -> str:
@@ -150,7 +210,7 @@ def token_de_la_peticion(request) -> str:
     # 2) Query
     try:
         q = request.query_params.get("token") or ""
-    except Exception:  # noqa: BLE001
+    except Exception:
         q = ""
     if q.strip():
         return q.strip()
@@ -158,12 +218,32 @@ def token_de_la_peticion(request) -> str:
     try:
         galletas = getattr(request, "cookies", None) or {}
         return str(galletas.get(COOKIE_SESION) or "").strip()
-    except Exception:  # noqa: BLE001
+    except Exception:
         return ""
+
+
+def acceso_libre() -> bool:
+    """¿Entrar sin token? Solo si el dueño lo pide con JARVIS_ACCESO_LIBRE=1.
+
+    Pensado para el compose de DOCKER-JARVIS: `docker compose up` y abrir el
+    navegador, sin pescar ningun token de los logs. Solo tiene sentido en una
+    red de confianza (casa), porque cualquiera que llegue al puerto usa el
+    cerebro entero sin identificarse. Por defecto APAGADO: sin la variable,
+    todo sigue pidiendo el token como siempre.
+    """
+    return os.environ.get("JARVIS_ACCESO_LIBRE", "").strip().lower() in (
+        "1",
+        "si",
+        "sí",
+        "true",
+        "on",
+    )
 
 
 def autenticado(request) -> bool:
     """¿Quien llama ha dicho quien es?"""
+    if acceso_libre():
+        return True
     return coincide(token_de_la_peticion(request))
 
 
@@ -186,8 +266,12 @@ def cookie_de_sesion(token: str = "") -> str:
 # "null" está porque Chromium manda Origin: null en las páginas file://, que es
 # como se carga la interfaz de Electron.
 _ORIGENES_PERMITIDOS = (
-    "http://localhost", "http://127.0.0.1", "file://", "null",
-    "https://localhost", "https://127.0.0.1",
+    "http://localhost",
+    "http://127.0.0.1",
+    "file://",
+    "null",
+    "https://localhost",
+    "https://127.0.0.1",
 )
 
 
@@ -198,12 +282,13 @@ def origen_permitido(origen: str | None) -> bool:
         return True
     o = str(origen).strip().lower()
     for ok in _ORIGENES_PERMITIDOS:
-        if o == ok or o.startswith(ok + ":") or o.startswith(ok + "/"):
+        if o == ok or o.startswith((ok + ":", ok + "/")):
             return True
     # La IP del propio equipo, para cuando se abre por la red local.
-    if o.startswith("http://") or o.startswith("https://"):
+    if o.startswith(("http://", "https://")):
         try:
             import socket
+
             host = o.split("//", 1)[1].split("/", 1)[0].split(":")[0]
             if host in ("localhost", "127.0.0.1", "::1"):
                 return True
@@ -224,7 +309,7 @@ def token_por_cabecera(cabeceras) -> str | None:
         auth = cabeceras.get("authorization") or ""
         if auth.lower().startswith("bearer "):
             return auth[7:].strip()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         # Si las cabeceras vinieran corruptas, lo mas seguro es "no hay token"
         # (rechazar) en vez de dejar pasar a alguien. Se deja rastro porque
         # un `pass` aqui esconde justo el fallo que permitiria colar a uno.
@@ -234,7 +319,7 @@ def token_por_cabecera(cabeceras) -> str | None:
         x = cabeceras.get("x-jarvis-token")
         if x:
             return x.strip()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.warning("no se pudo leer X-Jarvis-Token: %s", exc)
     return None
 

@@ -17,6 +17,7 @@ contesta 401 y aqui se ve claro en el log.
 Ningun secreto se escribe en el log: si falla, se dice el codigo y el
 mensaje del servidor, que no lleva la clave.
 """
+
 import json
 import logging
 import time
@@ -40,6 +41,7 @@ class Mem0Respuesta(Exception):
     formado o un filtro raro son cosas que el servidor ha procesado
     enteramente, y la memoria sigue entrando al dia siguiente.
     """
+
     def __init__(self, codigo: int, mensaje: str):
         super().__init__(mensaje)
         self.codigo = codigo
@@ -47,11 +49,16 @@ class Mem0Respuesta(Exception):
 
 
 class Mem0Cliente:
-    def __init__(self, url: str = "", api_key: str = "",
-                 timeout: float = 0.0):
+    def __init__(self, url: str = "", api_key: str = "", timeout: float = 0.0):
         self.url = (url or Config.MEM0_URL).rstrip("/")
         self.api_key = api_key or Config.MEM0_API_KEY
         self.timeout = timeout or Config.MEMORY_TIMEOUT
+        # La cache de "esta vivo o no": (hasta_cuando, vivo). Antes este
+        # atributo NO existia aqui (estaba puesto por error en la clase de
+        # la excepcion), asi que `configurado()` ALWAYS tiraba un
+        # AttributeError. O sea: la comprobacion que se suponia honesta
+        # ("¿esta Mem0 vivo de verdad?") nunca llego a preguntar nada.
+        self._configurado_cache = None
         # Cuando Mem0 falla no se reintenta en cada mensaje: se marca como
         # caido y se vuelve a mirar pasado un rato. Sin esto, con el servicio
         # parado se perdian varios segundos en cada pregunta, y lo que tiene
@@ -67,27 +74,55 @@ class Mem0Cliente:
     def marcar_caido(self, motivo: str) -> None:
         self._caido_hasta = time.time() + max(5, Config.MEMORY_RETRY_SECONDS)
         self._motivo = motivo[:140]
-        log.warning("[MEMORY] Servicio no disponible: %s. Reintento en %ss.",
-                    motivo[:120], max(5, Config.MEMORY_RETRY_SECONDS))
+        log.warning(
+            "[MEMORY] Servicio no disponible: %s. Reintento en %ss.",
+            motivo[:120],
+            max(5, Config.MEMORY_RETRY_SECONDS),
+        )
 
     def limpiar_estado(self) -> None:
         self._caido_hasta = 0.0
         self._motivo = ""
 
     def estado(self) -> dict:
-        return {"disponible": not self.caido and self.configurado(),
-                "url": self.url,
-                "api_key": bool(self.api_key),
-                "motivo": self._motivo,
-                "reintenta_en": max(0, round(self._caido_hasta - time.time()))
-                            if self.caido else 0}
+        return {
+            "disponible": not self.caido and self.configurado(),
+            "url": self.url,
+            "api_key": bool(self.api_key),
+            "motivo": self._motivo,
+            "reintenta_en": max(0, round(self._caido_hasta - time.time()))
+            if self.caido
+            else 0,
+        }
 
     def configurado(self) -> bool:
-        return bool(self.url)
+        """¿El servicio de Mem0 está de verdad?
 
-    # ------------------------------------------------------------- interno
-    def _peticion(self, metodo: str, ruta: str, cuerpo: dict | None = None,
-                  params: dict | None = None) -> dict:
+        ANTES: era `bool(self.url)`. Y como `MEM0_URL` tiene un valor por
+        defecto, eso daba SIEMPRE True, con el servicio muerto: el host `mem0`
+        no resuelve en el despliegue normal. El estado que leia la UI decia
+        "memoria disponible" cuando no habia ninguna.
+
+        AHORA: se pregunta al servicio. Se cachea el resultado un rato, para
+        no hacer una peticion en cada mensaje, y se marca como caido un
+        rato para no martillear un servicio que no esta.
+        """
+        if not self.url:
+            return False
+        ahora = time.time()
+        if self._configurado_cache and ahora < self._configurado_cache[0]:
+            return self._configurado_cache[1]
+        vivo = bool(self.health().get("ok"))
+        self._configurado_cache = (ahora + 30.0, vivo)
+        return vivo
+
+    def _peticion(
+        self,
+        metodo: str,
+        ruta: str,
+        cuerpo: dict | None = None,
+        params: dict | None = None,
+    ) -> dict:
         if not self.configurado():
             raise Mem0NoDisponible("no hay MEM0_URL configurado")
         if self.caido:
@@ -96,15 +131,17 @@ class Mem0Cliente:
         url = f"{self.url}{ruta}"
         if params:
             url += "?" + urllib.parse.urlencode(
-                {k: v for k, v in params.items() if v not in (None, "")})
-        datos = json.dumps(cuerpo, ensure_ascii=False).encode("utf-8") \
-            if cuerpo is not None else None
-        cabeceras = {"Content-Type": "application/json",
-                     "Accept": "application/json"}
+                {k: v for k, v in params.items() if v not in (None, "")}
+            )
+        datos = (
+            json.dumps(cuerpo, ensure_ascii=False).encode("utf-8")
+            if cuerpo is not None
+            else None
+        )
+        cabeceras = {"Content-Type": "application/json", "Accept": "application/json"}
         if self.api_key:
             cabeceras["X-API-Key"] = self.api_key
-        req = urllib.request.Request(url, data=datos, headers=cabeceras,
-                                     method=metodo)
+        req = urllib.request.Request(url, data=datos, headers=cabeceras, method=metodo)
         try:
             with urllib.request.urlopen(req, timeout=self.timeout) as r:
                 crudo = r.read().decode("utf-8", "replace")
@@ -122,7 +159,8 @@ class Mem0Cliente:
             if e.code in (401, 403):
                 raise Mem0NoDisponible(
                     f"{e.code}: el servidor pide API key. Pon MEM0_API_KEY o "
-                    f"arranca Mem0 con AUTH_DISABLED=true.") from None
+                    f"arranca Mem0 con AUTH_DISABLED=true."
+                ) from None
             if 400 <= e.code < 500:
                 # Respuesta valida del servidor: se devuelve tal cual y el
                 # cortacircuitos NO se toca.
@@ -145,8 +183,16 @@ class Mem0Cliente:
 
     # ------------------------------------------------------------- memoria
     def health(self) -> dict:
-        """El servidor contesta? No lanza; sirve para /health y el arranque."""
-        if not self.configurado():
+        """El servidor contesta? No lanza; sirve para /health y el arranque.
+
+        OJO: aqui NO se llama a `configurado()`. Antes se llamaba, y
+        `configurado()` llama a `health()`: recursion infinita. O sea que
+        el "esta Mem0 vivo de verdad?" que se suponia honesto NUNCA llego
+        a hacer la pregunta: reventaba con "maximum recursion depth
+        exceeded" y quien lo escuchaba contestaba "no esta disponible",
+        que era verdad por casualidad.
+        """
+        if not self.url:
             return {"ok": False, "motivo": "sin MEM0_URL"}
         url = f"{self.url}/"
         cabeceras = {"X-API-Key": self.api_key} if self.api_key else {}
@@ -166,8 +212,14 @@ class Mem0Cliente:
         except Exception as e:
             return {"ok": False, "motivo": str(e)[:120]}
 
-    def add(self, texto: str, user_id: str, metadata: dict | None = None,
-            agent_id: str = "", run_id: str = "") -> dict:
+    def add(
+        self,
+        texto: str,
+        user_id: str,
+        metadata: dict | None = None,
+        agent_id: str = "",
+        run_id: str = "",
+    ) -> dict:
         """Mete un recuerdo.
 
         Mem0 decide por su cuenta si esto es nuevo, actualiza uno que ya
@@ -175,8 +227,10 @@ class Mem0Cliente:
         "comprobar antes de anadir": esa logica ya la tiene el, y
         duplicarla aqui solo produciria recuerdos repetidos.
         """
-        cuerpo: dict = {"messages": [{"role": "user", "content": texto}],
-                        "user_id": user_id}
+        cuerpo: dict = {
+            "messages": [{"role": "user", "content": texto}],
+            "user_id": user_id,
+        }
         if metadata:
             cuerpo["metadata"] = metadata
         if agent_id:
@@ -185,8 +239,13 @@ class Mem0Cliente:
             cuerpo["run_id"] = run_id
         return self._peticion("POST", "/memories", cuerpo)
 
-    def search(self, consulta: str, user_id: str, limit: int = 5,
-               metadata_filtro: dict | None = None) -> list[dict]:
+    def search(
+        self,
+        consulta: str,
+        user_id: str,
+        limit: int = 5,
+        metadata_filtro: dict | None = None,
+    ) -> list[dict]:
         cuerpo: dict = {"query": consulta, "user_id": user_id, "limit": limit}
         if metadata_filtro:
             cuerpo["metadata"] = metadata_filtro
@@ -197,8 +256,9 @@ class Mem0Cliente:
         return r if isinstance(r, list) else []
 
     def get_all(self, user_id: str, limit: int = 200) -> list[dict]:
-        d = self._peticion("GET", "/memories",
-                           params={"user_id": user_id, "limit": limit})
+        d = self._peticion(
+            "GET", "/memories", params={"user_id": user_id, "limit": limit}
+        )
         r = d.get("results")
         if r is None:
             r = d.get("memories") or d.get("data") or []
@@ -209,16 +269,16 @@ class Mem0Cliente:
 
     def update(self, memory_id: str, texto: str) -> dict:
         return self._peticion(
-            "PUT", f"/memories/{urllib.parse.quote(str(memory_id))}",
-            {"text": texto})
+            "PUT", f"/memories/{urllib.parse.quote(str(memory_id))}", {"text": texto}
+        )
 
     def delete(self, memory_id: str) -> dict:
         return self._peticion(
-            "DELETE", f"/memories/{urllib.parse.quote(str(memory_id))}")
+            "DELETE", f"/memories/{urllib.parse.quote(str(memory_id))}"
+        )
 
     def delete_all(self, user_id: str) -> dict:
-        return self._peticion("DELETE", "/memories",
-                              params={"user_id": user_id})
+        return self._peticion("DELETE", "/memories", params={"user_id": user_id})
 
     def reset(self) -> dict:
         return self._peticion("POST", "/reset")

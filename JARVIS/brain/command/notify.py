@@ -8,6 +8,7 @@ existe (Brain.emit) y traduce hechos a dos cosas concretas:
 
 Regla: si el evento no ocurrió, aquí no hay nada. Cero mensajes de relleno.
 """
+
 from __future__ import annotations
 
 import logging
@@ -19,10 +20,26 @@ log = logging.getLogger("brain.cmd.notify")
 
 # tipo de evento -> (clase de notificación, categoría, título legible)
 _MAPA = {
-    "opencode.permission_requested": ("permission", "permisos", "OpenCode pide permiso"),
-    "opencode.question_requested": ("question", "preguntas", "OpenCode necesita una decisión"),
-    "confirmation_request": ("permission", "permisos", "Acción protegida esperando permiso"),
-    "heal_approval_request": ("permission", "permisos", "Autocorrección esperando permiso"),
+    "opencode.permission_requested": (
+        "permission",
+        "permisos",
+        "OpenCode pide permiso",
+    ),
+    "opencode.question_requested": (
+        "question",
+        "preguntas",
+        "OpenCode necesita una decisión",
+    ),
+    "confirmation_request": (
+        "permission",
+        "permisos",
+        "Acción protegida esperando permiso",
+    ),
+    "heal_approval_request": (
+        "permission",
+        "permisos",
+        "Autocorrección esperando permiso",
+    ),
     "opencode.completed": ("success", "misiones", "Misión completada"),
     "opencode.test_finished": ("info", "tests", "Tests terminados"),
     "opencode.started": ("info", "misiones", "OpenCode en marcha"),
@@ -41,9 +58,15 @@ _seen: dict = {}
 
 
 def _titulo(msg: dict) -> str:
-    return (str(msg.get("detail") or msg.get("label") or msg.get("title")
-                or msg.get("error") or msg.get("state") or msg.get("type") or "")
-            .strip()[:180])
+    return str(
+        msg.get("detail")
+        or msg.get("label")
+        or msg.get("title")
+        or msg.get("error")
+        or msg.get("state")
+        or msg.get("type")
+        or ""
+    ).strip()[:180]
 
 
 def al_evento(msg: dict) -> None:
@@ -51,12 +74,18 @@ def al_evento(msg: dict) -> None:
     if not isinstance(msg, dict):
         return
     tipo = str(msg.get("type") or "")
-    if not tipo or tipo in ("opencode.state", "action_status", "task_step",
-                            "user_heard", "assistant_reply", "pong"):
+    if not tipo or tipo in (
+        "opencode.state",
+        "action_status",
+        "task_step",
+        "user_heard",
+        "assistant_reply",
+        "pong",
+    ):
         return
     clave = (tipo, str(msg.get("task_id") or ""), _titulo(msg)[:60])
     ahora = time.time()
-    if ahora - _seen.get(clave, 0) < 3.0:      # anti-duplicado inmediato
+    if ahora - _seen.get(clave, 0) < 3.0:  # anti-duplicado inmediato
         return
     _seen[clave] = ahora
     if len(_seen) > 2000:
@@ -69,13 +98,23 @@ def al_evento(msg: dict) -> None:
         if not texto:
             return
         store.abrir_incidente(
-            severity="alto" if tipo in _ERRORES and "fatal" in texto.lower() else "medio",
-            source=f"bus:{tipo}", title=texto,
+            severity="alto"
+            if tipo in _ERRORES and "fatal" in texto.lower()
+            else "medio",
+            source=f"bus:{tipo}",
+            title=texto,
             description=str(msg.get("detail") or "")[:600],
-            impact="Ha bloqueado el trabajo en curso.", task_id=task_id,
-            diagnosis="Pendiente de investigar.")
-        store.crear_notificacion("error", f"Fallo: {texto}", task_id=task_id,
-                                 category="incidentes", dedupe_key=texto)
+            impact="Ha bloqueado el trabajo en curso.",
+            task_id=task_id,
+            diagnosis="Pendiente de investigar.",
+        )
+        store.crear_notificacion(
+            "error",
+            f"Fallo: {texto}",
+            task_id=task_id,
+            category="incidentes",
+            dedupe_key=texto,
+        )
         return
 
     clase, categoria, base = _MAPA.get(tipo, ("info", "sistema", tipo))
@@ -84,17 +123,23 @@ def al_evento(msg: dict) -> None:
         titulo = base
     if clase == "permission":
         titulo = f"{base}: {titulo}"[:180]
-    store.crear_notificacion(clase, titulo, body=str(msg.get("detail") or "")[:600],
-                             category=categoria, task_id=task_id,
-                             dedupe_key=titulo)
+    store.crear_notificacion(
+        clase,
+        titulo,
+        body=str(msg.get("detail") or "")[:600],
+        category=categoria,
+        task_id=task_id,
+        dedupe_key=titulo,
+    )
 
 
 def incidentes_del_autocorrector(limite: int = 20) -> int:
     """Trae al centro de mando los errores que ya guarda el autocorrector."""
     try:
         from memory import selfheal
+
         errores = selfheal.list_errors(limite, only_pending=True)
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.debug("no se pudieron leer los errores del autocorrector: %s", exc)
         return 0
     nuevos = 0
@@ -107,11 +152,14 @@ def incidentes_del_autocorrector(limite: int = 20) -> int:
         antes = store.contar_incidentes()["abiertos"]
         store.abrir_incidente(
             severity="critical" if item.get("severidad") == "critico" else "medio",
-            source=f"autocorrector:{item.get('source', '?')}", title=titulo,
+            source=f"autocorrector:{item.get('source', '?')}",
+            title=titulo,
             description=str(item.get("context") or "")[:600],
             impact="Fallo pendiente de reparación automática.",
             diagnosis=str(item.get("status") or ""),
-            dedupe_key=titulo, ventana=86400)
+            dedupe_key=titulo,
+            ventana=86400,
+        )
         if store.contar_incidentes()["abiertos"] > antes:
             nuevos += 1
     return nuevos
@@ -127,5 +175,5 @@ def instalar(brain) -> None:
         if al_evento not in suscriptores:
             suscriptores.append(al_evento)
         log.info("centro de mando suscrito al bus de eventos")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.debug("no se pudo suscribir el centro de mando: %s", exc)

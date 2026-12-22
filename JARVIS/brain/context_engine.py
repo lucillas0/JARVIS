@@ -20,13 +20,14 @@ No duplica nada: el Engine llama a los sistemas que ya había
 uno falla, se sigue sin él: el contexto es una mejora, nunca un punto único de
 fallo.
 """
+
 from __future__ import annotations
 
 import logging
 import re
 import time
+from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Callable, Optional
 
 from config import Config
 
@@ -43,19 +44,27 @@ PRESUPUESTO_DEFECTO = 6000
 PIDE_SISTEMA = re.compile(
     r"\b(como estas|c[oó]mo va|estado|salud|sistema|servicio|servidor|"
     r"incidente|problema|falla|error|ca[íi]do|funciona|tengo \d+\s*gb|"
-    r"memoria|disco|procesador|cpu|discord|opencode|voz|mem0)\b", re.I)
+    r"memoria|disco|procesador|cpu|discord|opencode|voz|mem0)\b",
+    re.IGNORECASE,
+)
 
 # Palabras que hacen que la misión activa sea relevante.
 PIDE_MISION = re.compile(
     r"\b(misi[óo]n|tarea|plan|riesgo|permiso|pregunta|opencode|"
-    r"c[óo]digo|programa|desarrolla|proyecto|estado del trabajo)\b", re.I)
+    r"c[óo]digo|programa|desarrolla|proyecto|estado del trabajo)\b",
+    re.IGNORECASE,
+)
 
 PIDE_DOCUMENTOS = re.compile(
     r"\b(apuntes|notas|documentos?|archivos?|ficheros?|pdf|docx|biblioteca|"
-    r"nextcloud|nube)\b", re.I)
+    r"nextcloud|nube)\b",
+    re.IGNORECASE,
+)
 
 PIDE_DECISION = re.compile(
-    r"\b(por qu[eé]|decisi[óo]n|eligiste|raz[óo]n|acordaste|planificaste)\b", re.I)
+    r"\b(por qu[eé]|decisi[óo]n|eligiste|raz[óo]n|acordaste|planificaste)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass
@@ -64,7 +73,7 @@ class Pieza:
 
     origen: str
     texto: str
-    peso: int = 1          # 3 = imprescindible, 1 = relleno
+    peso: int = 1  # 3 = imprescindible, 1 = relleno
     motivo: str = ""
     caracteres: int = 0
 
@@ -87,8 +96,15 @@ class Contexto:
     def resumen(self) -> dict:
         """Lo que ve JARVIS Live: qué se cogió, de dónde y qué se dejó fuera."""
         return {
-            "piezas": [{"origen": p.origen, "caracteres": p.caracteres,
-                        "peso": p.peso, "motivo": p.motivo} for p in self.piezas],
+            "piezas": [
+                {
+                    "origen": p.origen,
+                    "caracteres": p.caracteres,
+                    "peso": p.peso,
+                    "motivo": p.motivo,
+                }
+                for p in self.piezas
+            ],
             "descartado": self.descartado,
             "presupuesto": self.presupuesto,
             "situacion": self.situacion,
@@ -106,34 +122,50 @@ class Contexto:
 class ContextEngine:
     """Construye el contexto de una petición. Sin estado entre llamadas."""
 
-    def construir(self, mensaje: str, *, prompt_sistema: str = "",
-                  prompt_usuario: str = "",
-                  input_mode: str = "text", recent_messages=None,
-                  ancla: Optional[str] = None, apuntes_texto: str = "",
-                  presupuesto: int = 0, emit: Optional[Callable] = None,
-                  mission_id: str = "", incluir_sistema: Optional[bool] = None
-                  ) -> Contexto:
+    def construir(
+        self,
+        mensaje: str,
+        *,
+        prompt_sistema: str = "",
+        prompt_usuario: str = "",
+        input_mode: str = "text",
+        recent_messages=None,
+        ancla: str | None = None,
+        apuntes_texto: str = "",
+        presupuesto: int = 0,
+        emit: Callable | None = None,
+        mission_id: str = "",
+        incluir_sistema: bool | None = None,
+    ) -> Contexto:
         inicio = time.time()
         texto = (mensaje or "").strip()
         voz = input_mode in ("discord-voice", "voice", "whatsapp")
-        rapido = bool(re.search(
-            r"\b(r[áa]pido|date prisa|corre|modo r[áa]pido|responde r[áa]pido|"
-            r"sin rodeos|al grano|breve)\b", texto, re.I))
+        rapido = bool(
+            re.search(
+                r"\b(r[áa]pido|date prisa|corre|modo r[áa]pido|responde r[áa]pido|"
+                r"sin rodeos|al grano|breve)\b",
+                texto,
+                re.IGNORECASE,
+            )
+        )
         conjunto = rapido or voz
-        limite = presupuesto or int(getattr(Config, "CONTEXT_MAX_CHARS",
-                                            PRESUPUESTO_DEFECTO))
+        limite = presupuesto or int(
+            getattr(Config, "CONTEXT_MAX_CHARS", PRESUPUESTO_DEFECTO)
+        )
 
         piezas: list = []
 
         # --- 1. Apuntes locales (el ciclo) --------------------------------
         if apuntes_texto:
-            piezas.append(Pieza("apuntes", apuntes_texto, 3,
-                                "el señor pregunta de sus apuntes"))
+            piezas.append(
+                Pieza("apuntes", apuntes_texto, 3, "el señor pregunta de sus apuntes")
+            )
 
         # --- 2. Memoria persistente (Mem0) ---------------------------------
         piezas.append(self._memoria(texto))
 
         # --- 3. Recuerdos semánticos --------------------------------------
+        piezas.append(self._recuerdos_estructurados(texto))
         piezas.append(self._recuerdos(texto, conjunto))
 
         # --- 4. Documentos -------------------------------------------------
@@ -141,8 +173,9 @@ class ContextEngine:
 
         # --- 5. Hilo de la conversación ------------------------------------
         if ancla:
-            piezas.append(Pieza("hilo", ancla, 3,
-                                "la pregunta va suelta: hay que seguir el hilo"))
+            piezas.append(
+                Pieza("hilo", ancla, 3, "la pregunta va suelta: hay que seguir el hilo")
+            )
 
         # --- 6. Misión activa ----------------------------------------------
         pieza_mision = self._mision(texto, mission_id)
@@ -153,8 +186,11 @@ class ContextEngine:
         piezas.append(self._decisiones(texto, conjunto))
 
         # --- 8. Estado del sistema ------------------------------------------
-        quiere = PIDE_SISTEMA.search(texto) is not None if incluir_sistema is None \
+        quiere = (
+            PIDE_SISTEMA.search(texto) is not None
+            if incluir_sistema is None
             else bool(incluir_sistema)
+        )
         if quiere:
             piezas.append(self._sistema())
 
@@ -174,20 +210,26 @@ class ContextEngine:
                 # el coste), y tirarla del todo pierde justo lo más importante.
                 # Se corta por el FINAL, que es donde está la explicación larga.
                 quedan = max(0, limite - gastado)
-                recorte = pieza.texto[:max(0, quedan - 40)] if quedan > 40 else ""
+                recorte = pieza.texto[: max(0, quedan - 40)] if quedan > 40 else ""
                 if recorte:
-                    fuera.append(f"{pieza.origen} recortada de {pieza.caracteres} "
-                                 f"a {len(recorte)} caracteres por el presupuesto")
+                    fuera.append(
+                        f"{pieza.origen} recortada de {pieza.caracteres} "
+                        f"a {len(recorte)} caracteres por el presupuesto"
+                    )
                     pieza.texto = recorte + "\n[...recortado por presupuesto]"
                     pieza.caracteres = len(pieza.texto)
                     elegidas.append(pieza)
                     gastado += pieza.caracteres
                     continue
-                fuera.append(f"{pieza.origen} ({pieza.caracteres} caracteres, no "
-                             f"cabe ni recortada en el presupuesto)")
+                fuera.append(
+                    f"{pieza.origen} ({pieza.caracteres} caracteres, no "
+                    f"cabe ni recortada en el presupuesto)"
+                )
             else:
-                fuera.append(f"{pieza.origen} ({pieza.caracteres} caracteres, "
-                             f"el presupuesto se había llenado antes)")
+                fuera.append(
+                    f"{pieza.origen} ({pieza.caracteres} caracteres, "
+                    f"el presupuesto se había llenado antes)"
+                )
 
         # --- Los mensajes, en el orden de siempre ----------------------------
         mensajes = [{"role": "system", "content": prompt_sistema}]
@@ -198,13 +240,18 @@ class ContextEngine:
                 # instrucción. Es la protección contra inyección de prompt.
                 mensajes.append({"role": "user", "content": pieza.texto})
             elif pieza.origen in ("recuerdos", "documentos"):
-                mensajes.append({"role": "user",
-                                 "content": f"[{pieza.origen}: {pieza.motivo}]: {pieza.texto}"})
+                mensajes.append(
+                    {
+                        "role": "user",
+                        "content": f"[{pieza.origen}: {pieza.motivo}]: {pieza.texto}",
+                    }
+                )
             else:
                 mensajes.append({"role": "user", "content": pieza.texto})
-        for m in (recent_messages or []):
-            mensajes.append({"role": m.get("role", "user"),
-                             "content": m.get("content", "")})
+        for m in recent_messages or []:
+            mensajes.append(
+                {"role": m.get("role", "user"), "content": m.get("content", "")}
+            )
         if ancla and not any(p.origen == "hilo" for p in elegidas):
             mensajes.append({"role": "user", "content": ancla})
         # El ULTIMO mensaje es siempre la pregunta del señor. El prompt de
@@ -214,40 +261,90 @@ class ContextEngine:
         mensajes.append({"role": "user", "content": prompt_usuario or texto})
 
         contexto = Contexto(
-            mensajes=mensajes, piezas=elegidas, descartado=fuera,
+            mensajes=mensajes,
+            piezas=elegidas,
+            descartado=fuera,
             presupuesto={"usado": gastado, "limite": limite},
-            situacion={"voz": voz, "rapido": rapido, "input_mode": input_mode,
-                       "mision": mission_id or (self._mision_activa_id() or "")},
+            situacion={
+                "voz": voz,
+                "rapido": rapido,
+                "input_mode": input_mode,
+                "mision": mission_id or (self._mision_activa_id() or ""),
+            },
             duracion_ms=(time.time() - inicio) * 1000,
         )
         if emit is not None:
             try:
-                emit({"type": "context.built", "piezas": len(contexto.piezas),
-                      "caracteres": gastado, "descartado": len(fuera),
-                      "voz": voz, "rapido": rapido})
-            except Exception as exc:  # noqa: BLE001 - el bus no rompe el contexto
+                emit(
+                    {
+                        "type": "context.built",
+                        "piezas": len(contexto.piezas),
+                        "caracteres": gastado,
+                        "descartado": len(fuera),
+                        "voz": voz,
+                        "rapido": rapido,
+                    }
+                )
+            except Exception as exc:
                 log.debug("context.built no se pudo publicar: %s", exc)
         return contexto
 
     # ------------------------------------------------------------------ #
     # Fuentes (cada una es opcional y nunca lanza)
     # ------------------------------------------------------------------ #
-    def _memoria(self, texto: str) -> Optional[Pieza]:
+    def _memoria(self, texto: str) -> Pieza | None:
         if not getattr(Config, "MEMORY_ENABLED", True):
             return None
         try:
             from memory.manager import para_el_prompt
 
             bloque = para_el_prompt(texto) or ""
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.debug("memoria persistente no disponible: %s", exc)
             return None
         if not bloque.strip():
             return None
-        return Pieza("memoria", bloque.strip(), 3,
-                     "lo que JARVIS recuerda de ti sobre esto")
+        return Pieza(
+            "memoria", bloque.strip(), 3, "lo que JARVIS recuerda de ti sobre esto"
+        )
 
-    def _recuerdos(self, texto: str, conjunto: bool) -> Optional[Pieza]:
+    def _recuerdos_estructurados(self, texto: str) -> Pieza | None:
+        """Los recuerdos que JARVIS guardo de verdad, con su procedencia.
+
+        `recuerdos.py` es la mejor parte de la memoria: deduplica, detecta
+        contradicciones y explica de donde sale cada recuerdo. Pero estaba
+        desconectado del bucle: solo lo usaban la API REST y las pruebas,
+        mientras la conversacion se iba a Mem0 (muerto sin servicio) y a
+        Qdrant.
+
+        Aqui se consultan de verdad, y solo se mete algo si hay algo: una
+        pieza vacia es ruido en el prompt.
+        """
+        if not getattr(Config, "RECALL_ENABLED", True):
+            return None
+        try:
+            from memory import recuerdos as _rec
+
+            encontrados = _rec.recuperar(texto) or []
+        except Exception as exc:
+            log.debug("recuerdos estructurados no disponibles: %s", exc)
+            return None
+        if not encontrados:
+            return None
+        lineas = []
+        for r in encontrados[:6]:
+            contenido = str(r.get("texto") or "").strip()
+            if not contenido:
+                continue
+            porque = str(r.get("por_que") or "").strip()
+            lineas.append(f"- {contenido}" + (f" ({porque})" if porque else ""))
+        if not lineas:
+            return None
+        return Pieza(
+            "recuerdos", "\n".join(lineas), 3, "lo que JARVIS recuerda de ti sobre esto"
+        )
+
+    def _recuerdos(self, texto: str, conjunto: bool) -> Pieza | None:
         if not getattr(Config, "RECALL_ENABLED", True):
             return None
         try:
@@ -258,17 +355,30 @@ class ContextEngine:
             # silencio: el modelo nunca recibia un recuerdo.
             from memory.semantic import semantic_memory
 
-            encontrados = semantic_memory.recall_context(
-                texto, limit=1 if conjunto else 2) or []
-        except Exception as exc:  # noqa: BLE001
+            encontrados = (
+                semantic_memory.recall_context(texto, limit=1 if conjunto else 2) or []
+            )
+        except Exception as exc:
             log.debug("recuerdos semanticos no disponibles: %s", exc)
             return None
         if not encontrados:
             return None
-        cuerpo = "\n".join(str(r.get("content") or r) for r in encontrados[:3])
+        # Un mensaje entero puede ocupar media ventana. Para el contexto basta
+        # el arranque: la memoria es una pista, no la conversación otra vez.
+        trozos = []
+        for r in encontrados[:3]:
+            trozo = str(r.get("content") or r).strip()
+            if not trozo:
+                continue
+            if len(trozo) > 400:
+                trozo = trozo[:397] + "…"
+            trozos.append(trozo)
+        if not trozos:
+            return None
+        cuerpo = "\n".join(trozos)
         return Pieza("recuerdos", cuerpo, 2, "parecidos a lo que se está hablando")
 
-    def _documentos(self, texto: str, conjunto: bool) -> Optional[Pieza]:
+    def _documentos(self, texto: str, conjunto: bool) -> Pieza | None:
         if not PIDE_DOCUMENTOS.search(texto):
             return None
         try:
@@ -277,7 +387,7 @@ class ContextEngine:
             if not lib.stats().get("files", 0):
                 return None
             hits = lib.search_docs(texto, limit=2 if conjunto else 3) or []
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.debug("documentos no disponibles: %s", exc)
             return None
         if not hits:
@@ -290,14 +400,22 @@ class ContextEngine:
             from orchestrator.manager import get_manager
 
             for tarea in get_manager().listar(6):
-                if tarea.get("status") in ("RUNNING", "TESTING", "WAITING_PERMISSION",
-                                           "WAITING_USER", "ANALYZING", "PLANNING"):
+                if tarea.get("status") in (
+                    "RUNNING",
+                    "TESTING",
+                    "WAITING_PERMISSION",
+                    "WAITING_USER",
+                    "ANALYZING",
+                    "PLANNING",
+                ):
                     return str(tarea.get("id") or "")
-        except Exception:  # noqa: BLE001
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "context_engine.py.modulo")
         return ""
 
-    def _mision(self, texto: str, mission_id: str) -> Optional[Pieza]:
+    def _mision(self, texto: str, mission_id: str) -> Pieza | None:
         """La misión en marcha, solo si el señor pregunta de ella."""
         if not (mission_id or PIDE_MISION.search(texto)):
             return None
@@ -308,66 +426,91 @@ class ContextEngine:
             lista = gestor.listar(4)
             if mission_id:
                 lista = [t for t in lista if t.get("id") == mission_id] or lista
-            vivo = next((t for t in lista if t.get("status") in
-                         ("RUNNING", "TESTING", "WAITING_PERMISSION",
-                          "WAITING_USER", "ANALYZING", "PLANNING")), None)
+            vivo = next(
+                (
+                    t
+                    for t in lista
+                    if t.get("status")
+                    in (
+                        "RUNNING",
+                        "TESTING",
+                        "WAITING_PERMISSION",
+                        "WAITING_USER",
+                        "ANALYZING",
+                        "PLANNING",
+                    )
+                ),
+                None,
+            )
             tarea = vivo or (lista[0] if lista else None)
             if not tarea:
                 return None
             detalle = gestor.obtener(tarea["id"]) or {}
             pasos = (detalle.get("plan") or {}).get("pasos") or []
-            titulo = (detalle.get("plan") or {}).get("objetivo") or tarea.get("idea", "")
-            cuerpo = (f"MISIÓN {tarea['id']} · {tarea.get('status')}\n"
-                      f"Objetivo: {str(titulo)[:220]}\n"
-                      f"Pasos del plan: {len(pasos)}"
-                      f" · cambios: {len(detalle.get('changes') or [])}"
-                      f" · preguntas pendientes: {detalle.get('questions_pending', 0)}")
-            return Pieza("mision", cuerpo, 3, "hay una misión en marcha y preguntas de ella")
-        except Exception as exc:  # noqa: BLE001
+            titulo = (detalle.get("plan") or {}).get("objetivo") or tarea.get(
+                "idea", ""
+            )
+            cuerpo = (
+                f"MISIÓN {tarea['id']} · {tarea.get('status')}\n"
+                f"Objetivo: {str(titulo)[:220]}\n"
+                f"Pasos del plan: {len(pasos)}"
+                f" · cambios: {len(detalle.get('changes') or [])}"
+                f" · preguntas pendientes: {detalle.get('questions_pending', 0)}"
+            )
+            return Pieza(
+                "mision", cuerpo, 3, "hay una misión en marcha y preguntas de ella"
+            )
+        except Exception as exc:
             log.debug("mision activa no disponible: %s", exc)
             return None
 
-    def _decisiones(self, texto: str, conjunto: bool) -> Optional[Pieza]:
+    def _decisiones(self, texto: str, conjunto: bool) -> Pieza | None:
         if not PIDE_DECISION.search(texto) or conjunto:
             return None
         try:
             from command import store
 
             filas = store.listar_decisiones(3) or []
-        except Exception:  # noqa: BLE001
+        except Exception:
             return None
         if not filas:
             return None
-        cuerpo = "\n".join(f"- {f.get('chosen', '')}"
-                           + (f" ({f.get('reason', '')})" if f.get("reason") else "")
-                           for f in filas[:3])
-        return Pieza("decisiones", cuerpo, 1,
-                     "preguntaste por qué se decidió algo")
+        cuerpo = "\n".join(
+            f"- {f.get('chosen', '')}"
+            + (f" ({f.get('reason', '')})" if f.get("reason") else "")
+            for f in filas[:3]
+        )
+        return Pieza("decisiones", cuerpo, 1, "preguntaste por qué se decidió algo")
 
-    def _sistema(self) -> Optional[Pieza]:
+    def _sistema(self) -> Pieza | None:
         try:
             from command import centers
 
             salud = centers.salud()
             if not salud.get("subsistemas"):
                 return None
-            malos = [s for s in salud["subsistemas"]
-                     if s.get("estado") in ("down", "degraded")]
-            cuerpo = (f"ESTADO DEL SISTEMA: {salud.get('estado')} "
-                      f"({salud.get('cuentas')})")
+            malos = [
+                s
+                for s in salud["subsistemas"]
+                if s.get("estado") in ("down", "degraded")
+            ]
+            cuerpo = (
+                f"ESTADO DEL SISTEMA: {salud.get('estado')} ({salud.get('cuentas')})"
+            )
             if malos:
                 cuerpo += "\nCaídos o degradados: " + ", ".join(
-                    f"{s['nombre']} ({s['estado']})" for s in malos[:4])
+                    f"{s['nombre']} ({s['estado']})" for s in malos[:4]
+                )
             else:
                 cuerpo += "\nTodos los subsistemas comprobados están bien."
             return Pieza("sistema", cuerpo, 1, "preguntaste cómo está JARVIS")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             log.debug("estado del sistema no disponible: %s", exc)
             return None
 
 
 # --------------------------------------------------------------------------- #
-_instancia: Optional[ContextEngine] = None
+_instancia: ContextEngine | None = None
 
 
 def motor() -> ContextEngine:

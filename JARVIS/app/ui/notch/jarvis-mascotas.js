@@ -349,10 +349,9 @@ export function activa(on) {
 const DE_ETIQUETA = {
   jarvis: 'jarvi',
   freebuff: 'buffi', 'free buff': 'buffi',
-  'vs code': 'vee', vscode: 'vee',
-  claude: 'vee', 'claude code': 'vee', 'claude desktop': 'vee',
+  claude: 'tinta', 'claude code': 'tinta', 'claude desktop': 'tinta',
   opencode: 'opi',
-  codex: 'opi',
+  codex: 'codi',
 };
 
 export function mascotaDeEtiqueta(texto) {
@@ -360,8 +359,8 @@ export function mascotaDeEtiqueta(texto) {
   if (!bruto) return null;
   // La pastilla puede traer solo el nombre, o el nombre y debajo el subtitulo
   // o el ultimo paso del ticker. Se prueba el texto entero y, si no cuadra,
-  // solo la primera linea, que es el nombre. Asi "VS Code\nClaude Code" cae en
-  // Vee, pero un paso que mencione "claude" no cambia la mascota por su cuenta.
+  // solo la primera linea, que es el nombre. Asi "Claude Code\nAgente" cae en
+  // Tinta, pero un paso que mencione "claude" no cambia la mascota por su cuenta.
   const directo = DE_ETIQUETA[bruto];
   if (directo) return directo;
   const primera = bruto.split('\n')[0].trim();
@@ -381,6 +380,8 @@ function dibujaAvatar(ms) {
   if (ms - ultimaAvatar >= 90) {
     ultimaAvatar = ms;
     for (const [, a] of avatares) {
+      // Medido a mitad de la apertura de la isla se quedaba diminuto para siempre.
+      if (a.lienzo.isConnected) situaSobre(a.mini, a.lienzo);
       const st = a.motor.avanza(ms);
       st.grande = false;
       st.parpadeo = 0;
@@ -492,6 +493,7 @@ function situaSobre(mini, lienzoA) {
     // desplazamiento lo dejaba medio pixel (o medio mini) fuera de sitio.
     transform: 'none',
     zIndex: '6',
+    borderRadius: '50%',
     pointerEvents: 'none',
   });
   const dpr = Math.min(window.devicePixelRatio || 1, 2);

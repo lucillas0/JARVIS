@@ -44,6 +44,7 @@ function __notch() {
     hide: () => ipcRenderer.invoke('notch:hide'),
     openMain: () => ipcRenderer.invoke('notch:main'),
     restore: () => ipcRenderer.invoke('notch:restore'),
+    openBoard: () => ipcRenderer.invoke('notch:open-board'),
     open: () => ipcRenderer.invoke('notch:open'),
     openExternal: (url) => ipcRenderer.invoke('notch:external', url),
     openApp: (id) => ipcRenderer.invoke('notch:open-app', id),
@@ -77,6 +78,14 @@ if (es('hud')) {
     token: () => ipcRenderer.invoke('jarvis:token'),
     query: () => ipcRenderer.invoke('jarvis:token-query'),
   });
+  if (process.platform === 'win32') {
+    contextBridge.exposeInMainWorld('jarvisDesktopHand', {
+      start: () => ipcRenderer.invoke('hand:desktop-start'),
+      stop: () => ipcRenderer.send('hand:desktop-stop'),
+      point: (x, y, click) => ipcRenderer.send('hand:desktop-point', x, y, click),
+      onStop: (callback) => subscribe('hand:desktop-stopped', callback),
+    });
+  }
 }
 
 /* ── La pizarra (overlay) ───────────────────────────────────────────────
@@ -90,6 +99,7 @@ if (es('overlay')) {
     query: () => ipcRenderer.invoke('jarvis:token-query'),
   });
   contextBridge.exposeInMainWorld('overlayAPI', {
+    onBoot: (callback) => subscribe('overlay:boot', callback),
     close: () => ipcRenderer.invoke('overlay:close'),
     main: () => ipcRenderer.invoke('overlay:main'),
     getApps: () => ipcRenderer.invoke('overlay:apps'),
@@ -109,6 +119,7 @@ if (es('overlay')) {
 if (es('notch')) {
   contextBridge.exposeInMainWorld('jarvisNotchAPI', __notch());
   contextBridge.exposeInMainWorld('jarvisNotchNet', {
+    token: () => ipcRenderer.invoke('jarvis:token'),
     query: () => ipcRenderer.invoke('jarvis:token-query'),
   });
 }
@@ -132,6 +143,9 @@ if (es('splash')) {
   contextBridge.exposeInMainWorld('jarvisSetupAPI', {
     retry: () => ipcRenderer.invoke('setup:retry'),
     quit: () => ipcRenderer.invoke('app:quit'),
+    saveConfig: (payload) => ipcRenderer.invoke('setup:save-config', payload),
+    skipConfig: (payload) => ipcRenderer.invoke('setup:skip-config', payload),
+    open: () => ipcRenderer.invoke('setup:open'),
     onProgress: (cb) => subscribe('setup:progress', cb),
   });
 }

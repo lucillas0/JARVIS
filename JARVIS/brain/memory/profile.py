@@ -1,6 +1,6 @@
-# -*- coding: utf-8 -*-
 """Perfil personal del señor: datos, gustos y preferencias. Persiste en
 DATA_DIR/profile.json y se inyecta en el system prompt para personalizar."""
+
 import json
 import logging
 import os
@@ -13,12 +13,13 @@ _SEED = {"nombre": "Lucas"}
 
 def _path() -> str:
     from config import DATA_DIR
+
     return os.path.join(str(DATA_DIR), "profile.json")
 
 
 def _load() -> dict:
     try:
-        with open(_path(), "r", encoding="utf-8") as f:
+        with open(_path(), encoding="utf-8") as f:
             d = json.load(f)
             if isinstance(d, dict):
                 d.setdefault("facts", dict(_SEED))
@@ -27,8 +28,10 @@ def _load() -> dict:
                 for k, v in _SEED.items():
                     d["facts"].setdefault(k, v)
                 return d
-    except Exception:
-        pass
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "memory/profile.py.modulo")
     return {"facts": dict(_SEED), "prefs": [], "notes": []}
 
 
@@ -75,10 +78,31 @@ def set_fact(key: str, value: str) -> dict:
 
 
 def _words(s: str) -> list:
-    stop = {"el", "la", "los", "las", "de", "del", "que", "con", "por",
-            "para", "una", "uno", "ese", "esa", "esto", "esta", "eso", "mi"}
-    return [w for w in __import__("re").findall(r"[a-záéíóúñü]+", s.lower())
-            if len(w) > 2 and w not in stop]
+    stop = {
+        "el",
+        "la",
+        "los",
+        "las",
+        "de",
+        "del",
+        "que",
+        "con",
+        "por",
+        "para",
+        "una",
+        "uno",
+        "ese",
+        "esa",
+        "esto",
+        "esta",
+        "eso",
+        "mi",
+    }
+    return [
+        w
+        for w in __import__("re").findall(r"[a-záéíóúñü]+", s.lower())
+        if len(w) > 2 and w not in stop
+    ]
 
 
 def _matches(frag: str, text: str) -> bool:
@@ -98,8 +122,11 @@ def forget_match(frag: str) -> int:
             keep = [x for x in d[lst] if not _matches(f, x)]
             n += len(d[lst]) - len(keep)
             d[lst] = keep
-        for k in [k for k in d["facts"] if k != "nombre" and
-                  (_matches(f, k) or _matches(f, str(d["facts"][k])))]:
+        for k in [
+            k
+            for k in d["facts"]
+            if k != "nombre" and (_matches(f, k) or _matches(f, str(d["facts"][k])))
+        ]:
             del d["facts"][k]
             n += 1
     _save(d)

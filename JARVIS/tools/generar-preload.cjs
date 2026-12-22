@@ -96,6 +96,7 @@ if (es('overlay')) {
 if (es('notch')) {
   contextBridge.exposeInMainWorld('jarvisNotchAPI', __notch());
   contextBridge.exposeInMainWorld('jarvisNotchNet', {
+    token: () => ipcRenderer.invoke('jarvis:token'),
     query: () => ipcRenderer.invoke('jarvis:token-query'),
   });
 }

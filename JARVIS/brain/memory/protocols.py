@@ -1,7 +1,7 @@
-# -*- coding: utf-8 -*-
 """Protocolos del señor: atajos con funciones (estilo Google).
 Cada protocolo: nombre, disparadores (substrings) y acciones
 [{tool, params}] + texto final. Persiste en DATA_DIR/protocols.json."""
+
 import json
 import logging
 import os
@@ -12,12 +12,13 @@ log = logging.getLogger("memory.protocols")
 
 def _path() -> str:
     from config import DATA_DIR
+
     return os.path.join(str(DATA_DIR), "protocols.json")
 
 
 def _load() -> list:
     try:
-        with open(_path(), "r", encoding="utf-8") as f:
+        with open(_path(), encoding="utf-8") as f:
             d = json.load(f)
             return d if isinstance(d, list) else []
     except Exception:
@@ -43,11 +44,15 @@ def add(name: str, triggers, actions, say: str = "") -> dict:
         triggers = [t.strip() for t in triggers.split("|") if t.strip()]
     if isinstance(actions, str):
         actions = json.loads(actions)
-    proto = {"name": (name or "").strip()[:60] or "protocolo",
-             "triggers": [str(t).strip().lower()[:80] for t in (triggers or []) if str(t).strip()],
-             "actions": actions if isinstance(actions, list) else [],
-             "say": (say or "").strip()[:500],
-             "updated": time.time()}
+    proto = {
+        "name": (name or "").strip()[:60] or "protocolo",
+        "triggers": [
+            str(t).strip().lower()[:80] for t in (triggers or []) if str(t).strip()
+        ],
+        "actions": actions if isinstance(actions, list) else [],
+        "say": (say or "").strip()[:500],
+        "updated": time.time(),
+    }
     if not proto["triggers"] or not proto["actions"]:
         raise ValueError("Faltan disparadores o acciones.")
     items = [p for p in _load() if p.get("name") != proto["name"]]

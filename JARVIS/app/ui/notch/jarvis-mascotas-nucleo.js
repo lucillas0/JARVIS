@@ -1,13 +1,8 @@
-// Mascotas de JARVIS para la isla de Coucou.
+// Motor comun de los animalitos de la isla (ver jarvis-mascotas-datos.js).
 //
-// Estas cuatro vienen de los HTML de mascota (Vee, Buffi, Opi y Jarvi) y se
-// portan tal cual: mismos estados, mismos parametros y mismo dibujo en canvas.
-// Lo unico que se anade es que los estados que en el HTML eran "cosas"
-// (bailar, volar, disparar, levantar pesas) aqui se usan SOLO en reposo,
-// porque no tiene sentido estar de guardia haciendo el Vuelta al PENEDO.
-//
-// Cada mascota guarda sus propios valores (P) y sus propias fases (ph), de
-// forma que cuatro pueden convivir en el mismo lienzo sin pisarse.
+// Los adornos (bailar, volar, levantar pesas...) salen SOLO en reposo. Cada
+// mascota guarda sus propios valores (P) y sus propias fases (ph), para que
+// varias convivan sin pisarse.
 
 // ── Nucleo comun ─────────────────────────────────────────────────────────────
 // Interpolacion de resorte entre estados, fases animadas y particulas.
@@ -96,23 +91,12 @@ function creaMotor(def, estados, pintar) {
 }
 
 // Utilidades de dibujo compartidas por las cuatro.
-const cl = (v) => Math.max(-1, Math.min(1, v));
 const G = (g, ...s) => { s.forEach((v, i) => g.addColorStop(i / (s.length - 1), v)); return g; };
 const hx = (s) => [1, 3, 5].map((i) => parseInt(s.slice(i, i + 2), 16));
 const mixC = (a, b, k) => {
   const A = hx(a), B = hx(b);
   return `rgb(${A.map((v, i) => Math.round(v + (B[i] - v) * k)).join(',')})`;
 };
-// Silueta de "squircle": la forma redondeada que comparten todas.
-function sq(c, a, b) {
-  c.beginPath();
-  for (let i = 0; i <= 72; i++) {
-    const th = (i / 72) * 6.2832, u = Math.cos(th), v = Math.sin(th);
-    c.lineTo(a * Math.sign(u) * Math.sqrt(Math.abs(u)), b * Math.sign(v) * Math.sqrt(Math.abs(v)));
-  }
-  c.closePath();
-}
-
 // Manitas: el trazo del brazo con el guante de cada mascota. Las cuatro las
 // dibujan igual salvo el color, asi que se comparte.
 function manitas(c, P, ph, t, colores, extra) {
@@ -171,7 +155,7 @@ function globo(c, W, h, P, ph, sy, saltitos, estadoDef, bobA, hop, baseY) {
   c.translate(-47, (baseY === undefined ? -44 : baseY) + Math.sin(ph.b) * bobA * 0.5 - hop * 0.6);
   const bs = Math.max(0, P.bs) * (1 + saltitos * 0.18);
   c.scale(bs, bs);
-  c.fillStyle = `hsl(${h},${estadoDef.globoS},${estadoDef.globoL}%)`;
+  c.fillStyle = `hsl(${h},${estadoDef.globoS}%,${estadoDef.globoL}%)`;
   c.strokeStyle = '#fff'; c.lineWidth = 2.4;
   c.beginPath(); c.arc(0, 0, 12.5, 0, 7); c.fill(); c.stroke();
   c.fillStyle = c.strokeStyle = '#fff';
@@ -234,9 +218,7 @@ function ojos(c, P, ph, t, lx, ly, ee, mirilla, color, separacion, transformada,
   c.restore();
 }
 
-// Mofletes. Vee los quiere en (21, 8) de 4.6x2.6 y Jarvi mas arriba y algo
-// mas gordos, en (21, 6) de 5x3; por eso la posicion y el tamano entran por
-// parametro en vez de ir fijos.
+// Mofletes.
 function mofletes(c, alpha, color, cy, rx, ry) {
   c.save();
   c.shadowBlur = 0;
@@ -250,4 +232,4 @@ function mofletes(c, alpha, color, cy, rx, ry) {
   c.restore();
 }
 
-export { creaMotor, cl, G, mixC, sq, manitas, brazo, globo, ojos, mofletes };
+export { creaMotor, G, mixC, manitas, brazo, globo, ojos, mofletes };

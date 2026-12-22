@@ -33,6 +33,12 @@ google-generativeai>=0.7
 numpy>=1.26
 qdrant-client>=1.9
 
+# --- Discord -----------------------------------------------------------------
+# py-cord (la libreria de Discord). Sin ella, el puente de Discord no puede
+# ni importarse: en el contenedor el `import discord` reventaba y el puente
+# se quedaba muerto. Son 1,5 MB, y solo se usa si hay DISCORD_BOT_TOKEN.
+py-cord>=2.4
+
 # --- Vision, ficheros y red --------------------------------------------------
 Pillow>=10.0
 pypdf>=4.0
@@ -42,3 +48,16 @@ geocoder>=1.38
 # --- Sistema: lo usa brain/apps.py para poner las mascotas de Coucou a
 #     trabajar segun que procesos estan vivos. Sin esto cae a tasklist.
 psutil>=5.9
+
+# El TTS de JARVIS: Piper, local y sin internet. Sin el, en el contenedor la
+# voz estaba muda (TTS) y sin micro no se puede hacer otra cosa, pero hablar
+# si es posible, y en un NAS es lo que mas se nota.
+piper-tts>=1.2.0
+
+# Decodifica el audio de JARVIS Live antes de enviarlo a Whisper.
+imageio-ffmpeg>=0.5
+
+# pydantic: lo trae fastapi de serie, pero command/routes, ai_gateway/routes y
+# orchestrator/routes lo importan directamente. Fijado aqui para no depender
+# de un transitivo que un dia puede dejar de venir.
+pydantic>=2.8

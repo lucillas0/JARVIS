@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Captura de la cámara por OpenCV (DirectShow), sin pasar por Chromium.
 
 En este equipo la cámara no tiene Media Foundation, que es lo único que Chromium
@@ -8,6 +7,7 @@ DirectShow: es el mismo camino que usa el proyecto de reconocimiento facial.
 La cámara se abre cuando hace falta y se suelta sola tras unos segundos sin
 peticiones, para no quitársela a otras apps.
 """
+
 from __future__ import annotations
 
 import atexit
@@ -50,7 +50,10 @@ class Webcam:
             if self._cap is not None and self._cap.isOpened():
                 return True
             self._cerrar_locked()
-            intentos = ((cv2.CAP_DSHOW, "DirectShow"), (cv2.CAP_MSMF, "Media Foundation"))
+            intentos = (
+                (cv2.CAP_DSHOW, "DirectShow"),
+                (cv2.CAP_MSMF, "Media Foundation"),
+            )
             fallos = []
             for backend, nombre in intentos:
                 for indice in range(MAX_INDICES):
@@ -82,10 +85,13 @@ class Webcam:
                         if cap is not None:
                             try:
                                 cap.release()
-                            except Exception:
-                                pass
-            self.ultimo_error = ("no se pudo abrir la cámara por OpenCV: "
-                                 + "; ".join(fallos[:6]))
+                            except Exception as _exc:
+                                from errores import silenciado
+
+                                silenciado(_exc, "vision/webcam.py.modulo")
+            self.ultimo_error = "no se pudo abrir la cámara por OpenCV: " + "; ".join(
+                fallos[:6]
+            )
             log.warning(self.ultimo_error)
             return False
 
@@ -93,8 +99,10 @@ class Webcam:
         if self._cap is not None:
             try:
                 self._cap.release()
-            except Exception:
-                pass
+            except Exception as _exc:
+                from errores import silenciado
+
+                silenciado(_exc, "vision/webcam.py.modulo")
         self._cap = None
 
     def cerrar(self) -> None:
@@ -103,9 +111,12 @@ class Webcam:
 
     def soltar_si_no_se_usa(self) -> None:
         with self._lock:
-            if self._cap is not None and self._ultimo_uso:
-                if time.time() - self._ultimo_uso > SOLTAR_TRAS_SEGUNDOS:
-                    self._cerrar_locked()
+            if (
+                self._cap is not None
+                and self._ultimo_uso
+                and time.time() - self._ultimo_uso > SOLTAR_TRAS_SEGUNDOS
+            ):
+                self._cerrar_locked()
 
     # --------------------------------------------------------------- leer
     def frame(self) -> np.ndarray | None:
@@ -160,7 +171,7 @@ class Webcam:
             if luz > mejor_luz:
                 mejor, mejor_luz = f, luz
             frame = f
-            if mejor_luz > 25.0:      # ya se ve algo: no gastes más
+            if mejor_luz > 25.0:  # ya se ve algo: no gastes más
                 break
         log.info("cámara: fotograma de luminancia %.1f", mejor_luz)
         return mejor
@@ -177,8 +188,9 @@ class Webcam:
         frame = self.frame()
         if frame is None:
             return None
-        ok, buf = cv2.imencode(".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY),
-                                                int(calidad)])
+        ok, buf = cv2.imencode(
+            ".jpg", frame, [int(cv2.IMWRITE_JPEG_QUALITY), int(calidad)]
+        )
         if not ok:
             return None
         return buf.tobytes()
@@ -186,17 +198,26 @@ class Webcam:
     def estado(self) -> dict:
         with self._lock:
             abierto = self._cap is not None and self._cap.isOpened()
-            return {"abierta": abierto, "backend": self.backend,
-                    "indice": self.indice, "ultimo_error": self.ultimo_error,
-                    "ultimo_uso_hace": round(time.time() - self._ultimo_uso, 1)
-                    if self._ultimo_uso else None}
+            return {
+                "abierta": abierto,
+                "backend": self.backend,
+                "indice": self.indice,
+                "ultimo_error": self.ultimo_error,
+                "ultimo_uso_hace": round(time.time() - self._ultimo_uso, 1)
+                if self._ultimo_uso
+                else None,
+            }
 
 
 _camara = Webcam()
 atexit.register(_camara.cerrar)
-_hilo = threading.Thread(target=lambda: [(_camara.soltar_si_no_se_usa(),
-                                            time.sleep(2.0)) for _ in iter(int, 1)],
-                          daemon=True, name="webcam-idle")
+_hilo = threading.Thread(
+    target=lambda: [
+        (_camara.soltar_si_no_se_usa(), time.sleep(2.0)) for _ in iter(int, 1)
+    ],
+    daemon=True,
+    name="webcam-idle",
+)
 _hilo.start()
 
 

@@ -10,29 +10,29 @@ El registro **no inventa capacidades**:
   capacidad desconocida el gateway **no** ofrece herramientas: pedir tool
   calling a un modelo que no lo soporta acaba en un 400 y en un turno perdido.
 """
+
 from __future__ import annotations
 
 import logging
 import threading
 import time
-from typing import Optional
 
 from config import Config
 
 log = logging.getLogger("brain.ai.registry")
 
 # Tipos de tarea que el gateway entiende.
-FAST = "FAST"            # conversación, comandos rápidos
-GENERAL = "GENERAL"      # Charla normal
+FAST = "FAST"  # conversación, comandos rápidos
+GENERAL = "GENERAL"  # Charla normal
 REASONING = "REASONING"  # análisis, planificación, diagnóstico
-CODING = "CODING"        # programación → la lleva OpenCode, no Groq
-VISION = "VISION"        # descripcion de lo que se ve en pantalla o camara
+CODING = "CODING"  # programación → la lleva OpenCode, no Groq
+VISION = "VISION"  # descripcion de lo que se ve en pantalla o camara
 
 TAREAS = (FAST, GENERAL, REASONING, CODING, VISION)
 
 _lock = threading.RLock()
 _cache: dict = {"modelos": None, "at": 0.0, "fuente": ""}
-_TTL = 300.0             # la lista de modelos cambia muy despacio
+_TTL = 300.0  # la lista de modelos cambia muy despacio
 
 # Catálogo declarado. Solo modelos que existen en Groq de verdad. Lo que no esté
 # aquí y tampoco lo diga el proveedor se conoce como "desconocido", nunca como
@@ -40,31 +40,45 @@ _TTL = 300.0             # la lista de modelos cambia muy despacio
 DECLARADOS: dict[str, dict] = {
     "openai/gpt-oss-120b": {
         "display_name": "GPT-OSS 120B (Groq)",
-        "context_window": 131072, "supports_tools": True, "supports_reasoning": True,
+        "context_window": 131072,
+        "supports_tools": True,
+        "supports_reasoning": True,
     },
     "openai/gpt-oss-20b": {
         "display_name": "GPT-OSS 20B (Groq)",
-        "context_window": 131072, "supports_tools": True, "supports_reasoning": True,
+        "context_window": 131072,
+        "supports_tools": True,
+        "supports_reasoning": True,
     },
     "llama-3.1-8b-instant": {
         "display_name": "Llama 3.1 8B Instant (Groq)",
-        "context_window": 128000, "supports_tools": True, "supports_reasoning": False,
+        "context_window": 128000,
+        "supports_tools": True,
+        "supports_reasoning": False,
     },
     "llama-3.3-70b-versatile": {
         "display_name": "Llama 3.3 70B Versatile (Groq)",
-        "context_window": 128000, "supports_tools": True, "supports_reasoning": False,
+        "context_window": 128000,
+        "supports_tools": True,
+        "supports_reasoning": False,
     },
     "deepseek-r1-distill-llama-70b": {
         "display_name": "DeepSeek R1 Distill (Groq)",
-        "context_window": 131072, "supports_tools": False, "supports_reasoning": True,
+        "context_window": 131072,
+        "supports_tools": False,
+        "supports_reasoning": True,
     },
     "moonshotai/kimi-k2-instruct": {
         "display_name": "Kimi K2 Instruct (Groq)",
-        "context_window": 131072, "supports_tools": True, "supports_reasoning": False,
+        "context_window": 131072,
+        "supports_tools": True,
+        "supports_reasoning": False,
     },
     "qwen/qwen3-32b": {
         "display_name": "Qwen3 32B (Groq)",
-        "context_window": 131072, "supports_tools": True, "supports_reasoning": False,
+        "context_window": 131072,
+        "supports_tools": True,
+        "supports_reasoning": False,
     },
 }
 
@@ -76,14 +90,14 @@ def _seleccion() -> dict:
     """Selección viva: primero JARVIS Live, después la configuración."""
     guardada = {}
     try:
-        from memory import sqlite_store as db
-
         import json
+
+        from memory import sqlite_store as db
 
         crudo = db.get_setting("ai_seleccion", "")
         if crudo:
             guardada = json.loads(crudo) or {}
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.debug("no se pudo leer la seleccion de modelos: %s", exc)
     return guardada if isinstance(guardada, dict) else {}
 
@@ -120,9 +134,35 @@ def guardar_seleccion(datos: dict) -> dict:
 
 def habilitados() -> dict:
     """Qué proveedores están activos. Sin esto: los que tengan clave."""
+    try:
+        Config.recargar_claves()
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "ai_gateway.registry.habilitados")
     sel = _seleccion()
-    base = {"groq": bool(Config.GROQ_API_KEY), "gemini": bool(Config.GEMINI_API_KEY),
-            "openrouter": bool(Config.OPENROUTER_API_KEY)}
+    import os as _os
+
+    base = {
+        "groq": bool(
+            (
+                getattr(Config, "GROQ_API_KEY", "")
+                or _os.environ.get("GROQ_API_KEY", "")
+            ).strip()
+        ),
+        "gemini": bool(
+            (
+                getattr(Config, "GEMINI_API_KEY", "")
+                or _os.environ.get("GEMINI_API_KEY", "")
+            ).strip()
+        ),
+        "openrouter": bool(
+            (
+                getattr(Config, "OPENROUTER_API_KEY", "")
+                or _os.environ.get("OPENROUTER_API_KEY", "")
+            ).strip()
+        ),
+    }
     elegido = sel.get("habilitados")
     if isinstance(elegido, dict):
         for prov, valor in elegido.items():
@@ -145,9 +185,15 @@ def _modelo_config(tarea: str) -> str:
     if isinstance(sel, str) and sel:
         return sel.split("/", 1)[1] if sel.startswith("groq/") else sel
     if tarea == FAST:
-        return Config.GROQ_FAST_MODEL or Config.GROQ_MODEL_LIGHT or Config.GROQ_MODEL_FAST
+        return (
+            Config.GROQ_FAST_MODEL or Config.GROQ_MODEL_LIGHT or Config.GROQ_MODEL_FAST
+        )
     if tarea == REASONING:
-        return Config.GROQ_REASONING_MODEL or Config.GROQ_DEFAULT_MODEL or Config.GROQ_MODEL_FAST
+        return (
+            Config.GROQ_REASONING_MODEL
+            or Config.GROQ_DEFAULT_MODEL
+            or Config.GROQ_MODEL_FAST
+        )
     if tarea == VISION:
         return Config.GROQ_MODEL_VISION or Config.GROQ_MODEL_FAST
     return Config.GROQ_DEFAULT_MODEL or Config.GROQ_MODEL_FAST
@@ -158,20 +204,34 @@ def configurados() -> list[dict]:
     salida = []
     for tarea in TAREAS:
         if tarea == CODING:
-            salida.append({
-                "tarea": tarea, "id": "opencode", "provider": "opencode",
-                "display_name": "OpenCode (agente de programacion)",
-                "enabled": True, "nota": "La programacion la lleva OpenCode, no Groq.",
-                "capabilities": {"streaming": True, "tools": True, "reasoning": False,
-                                 "vision": False, "files": True, "tests": True},
-                "context_window": None, "supports_streaming": True,
-                "supports_tools": True, "supports_reasoning": False,
-            })
+            salida.append(
+                {
+                    "tarea": tarea,
+                    "id": "opencode",
+                    "provider": "opencode",
+                    "display_name": "OpenCode (agente de programacion)",
+                    "enabled": True,
+                    "nota": "La programacion la lleva OpenCode, no Groq.",
+                    "capabilities": {
+                        "streaming": True,
+                        "tools": True,
+                        "reasoning": False,
+                        "vision": False,
+                        "files": True,
+                        "tests": True,
+                    },
+                    "context_window": None,
+                    "supports_streaming": True,
+                    "supports_tools": True,
+                    "supports_reasoning": False,
+                }
+            )
             continue
         nombre = _sin_proveedor(_modelo_config(tarea))
         meta = _meta(nombre)
-        salida.append({"tarea": tarea, "enabled": bool(habilitados().get("groq")),
-                       **meta})
+        salida.append(
+            {"tarea": tarea, "enabled": bool(habilitados().get("groq")), **meta}
+        )
     return salida
 
 
@@ -184,11 +244,11 @@ def _sin_proveedor(modelo_id: str) -> str:
     texto = str(modelo_id or "").strip()
     for prefijo in ("groq/", "gemini/", "openrouter/", "ollama/"):
         if texto.startswith(prefijo):
-            return texto[len(prefijo):]
+            return texto[len(prefijo) :]
     return texto
 
 
-def buscar(modelo_id: str) -> Optional[dict]:
+def buscar(modelo_id: str) -> dict | None:
     return _meta(_sin_proveedor(modelo_id))
 
 
@@ -198,8 +258,12 @@ def elegir(tarea: str = GENERAL) -> dict:
     if tarea not in TAREAS:
         tarea = GENERAL
     if tarea == CODING:
-        return {"id": "opencode", "provider": "opencode", "tarea": CODING,
-                "nota": "JARVIS delega el codigo en OpenCode."}
+        return {
+            "id": "opencode",
+            "provider": "opencode",
+            "tarea": CODING,
+            "nota": "JARVIS delega el codigo en OpenCode.",
+        }
     return {"id": f"groq/{_modelo_config(tarea)}", "provider": "groq", "tarea": tarea}
 
 
@@ -227,11 +291,13 @@ def _meta(nombre: str) -> dict:
             "streaming": True,
             "tools": declarado.get("supports_tools"),
             "reasoning": declarado.get("supports_reasoning"),
-            "vision": True,       # el endpoint acepta imagen en línea
+            "vision": True,  # el endpoint acepta imagen en línea
             "files": False,
         },
         "enabled": True,
-        "fuente": "proveedor" if vivo else ("declarado" if declarado else "desconocido"),
+        "fuente": "proveedor"
+        if vivo
+        else ("declarado" if declarado else "desconocido"),
         "declarado": bool(declarado),
         "descubierto": bool(vivo),
     }
@@ -240,12 +306,11 @@ def _meta(nombre: str) -> dict:
 def todos(consultar_proveedor: bool = False) -> list[dict]:
     """Catálogo: lo declarado, lo que se usa y lo que devuelve el proveedor."""
     with _lock:
-        if (not _cache["modelos"] or time.time() - _cache["at"] > _TTL) \
-                and consultar_proveedor:
+        if (
+            not _cache["modelos"] or time.time() - _cache["at"] > _TTL
+        ) and consultar_proveedor:
             _descubrir()
-    nombres: list[str] = []
-    for nombre in DECLARADOS:
-        nombres.append(nombre)
+    nombres = list(DECLARADOS)
     for entrada in _descubiertos():
         if entrada not in nombres:
             nombres.append(entrada)
@@ -258,7 +323,9 @@ def todos(consultar_proveedor: bool = False) -> list[dict]:
     salida = []
     for nombre in nombres:
         meta = _meta(nombre)
-        meta["en_uso"] = [t for t in TAREAS if t != CODING and _modelo_config(t) == nombre]
+        meta["en_uso"] = [
+            t for t in TAREAS if t != CODING and _modelo_config(t) == nombre
+        ]
         salida.append(meta)
     return salida
 
@@ -274,7 +341,7 @@ def _descubrir() -> None:
         from .providers import groq as _groq
 
         datos = _groq.listar_modelos()
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         log.debug("no se pudo listar los modelos de Groq: %s", exc)
         return
     if not datos:
@@ -289,7 +356,9 @@ def _descubrir() -> None:
         ventana = item.get("context_window")
         mapa[nombre] = {
             "nombre": nombre,
-            "context_window": int(ventana) if isinstance(ventana, (int, float)) else None,
+            "context_window": int(ventana)
+            if isinstance(ventana, (int, float))
+            else None,
         }
     with _lock:
         _cache["modelos"] = mapa

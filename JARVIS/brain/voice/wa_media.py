@@ -3,6 +3,7 @@
 - Notas de voz entrantes (ogg/opus) → float32 16k mono → STT (Whisper).
 - Respuestas de voz: TTS (Piper) → ogg/opus apto para nota de voz.
 """
+
 import base64
 import logging
 import shutil
@@ -19,6 +20,7 @@ _TTS_RATE = 22050
 def _ffmpeg() -> str:
     try:
         import imageio_ffmpeg
+
         return imageio_ffmpeg.get_ffmpeg_exe()
     except Exception:
         exe = shutil.which("ffmpeg")
@@ -35,6 +37,7 @@ def _run_ffmpeg(args: list[str], stdin_data: bytes) -> bytes:
         capture_output=True,
         timeout=120,
         creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+        check=False,
     )
     if p.returncode != 0:
         raise RuntimeError(f"ffmpeg falló: {p.stderr.decode(errors='ignore')[:300]}")
@@ -56,9 +59,27 @@ def float32_to_ogg(audio: np.ndarray, rate: int = _TTS_RATE) -> bytes:
     """float32 mono → ogg/opus (nota de voz de WhatsApp)."""
     pcm16 = (np.clip(audio, -1.0, 1.0) * 32767).astype(np.int16).tobytes()
     return _run_ffmpeg(
-        ["-f", "s16le", "-ar", str(rate), "-ac", "1", "-i", "pipe:0",
-         "-ar", "16000", "-ac", "1", "-c:a", "libopus", "-b:a", "32k",
-         "-f", "ogg", "pipe:1"],
+        [
+            "-f",
+            "s16le",
+            "-ar",
+            str(rate),
+            "-ac",
+            "1",
+            "-i",
+            "pipe:0",
+            "-ar",
+            "16000",
+            "-ac",
+            "1",
+            "-c:a",
+            "libopus",
+            "-b:a",
+            "32k",
+            "-f",
+            "ogg",
+            "pipe:1",
+        ],
         pcm16,
     )
 
@@ -67,6 +88,7 @@ def transcribe_ogg(data: bytes) -> str:
     """Nota de voz (ogg/opus) → texto con Whisper. '' si no se puede."""
     try:
         from voice.stt import transcribe
+
         audio = ogg_to_float32(data)
         if len(audio) < _IN_RATE // 4:  # <0.25s: ruido
             return ""
@@ -79,6 +101,7 @@ def transcribe_ogg(data: bytes) -> str:
 def synthesize_ogg(text: str, max_chars: int = 1200) -> bytes:
     """Texto → ogg/opus con la voz de JARVIS (Piper)."""
     from voice.tts import synthesize
+
     t = (text or "").strip()[:max_chars]
     if not t:
         raise RuntimeError("Nada que sintetizar.")

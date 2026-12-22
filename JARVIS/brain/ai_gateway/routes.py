@@ -4,6 +4,7 @@ Mismo contrato que el resto del panel: token de `brain/auth.py` y origen
 permitido. La clave **no sale nunca**: se comprueba si hay, y para ponerla se
 manda en el cuerpo y se escribe en `keys.env`, igual que hace /config.
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -11,13 +12,12 @@ import json
 import logging
 import time
 
+from config import Config
 from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field
 
-from config import Config
-
-from . import errors, gateway, health, registry, stats
+from . import gateway, health, registry, stats
 
 log = logging.getLogger("brain.ai.routes")
 router = APIRouter()
@@ -30,13 +30,15 @@ def _authorized(request: Request) -> bool:
     """Cabecera, query o cookie de sesion (ver `auth.autenticado`)."""
     from auth import autenticado, origen_permitido
 
-    return (origen_permitido(request.headers.get("origin"))
-            and autenticado(request))
+    return origen_permitido(request.headers.get("origin")) and autenticado(request)
 
 
 def _no_autorizado() -> JSONResponse:
-    return JSONResponse({"ok": False, "error": "Sesion no autorizada. Recarga JARVIS Live."},
-                        status_code=401, headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        {"ok": False, "error": "Sesion no autorizada. Recarga JARVIS Live."},
+        status_code=401,
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -85,10 +87,15 @@ async def ai_providers(request: Request):
     if not _authorized(request):
         return _no_autorizado()
     datos = await asyncio.to_thread(health.proveedores)
-    return JSONResponse({"ok": True, "providers": datos,
-                         "estado_global": health.estado_global(),
-                         "ts": time.time()},
-                        headers={"Cache-Control": "no-store"})
+    return JSONResponse(
+        {
+            "ok": True,
+            "providers": datos,
+            "estado_global": health.estado_global(),
+            "ts": time.time(),
+        },
+        headers={"Cache-Control": "no-store"},
+    )
 
 
 @router.get("/api/ai/models")
@@ -98,9 +105,14 @@ async def ai_models(request: Request, consultar: int = 0):
         return _no_autorizado()
     if consultar:
         await asyncio.to_thread(registry.todos, True)
-    return JSONResponse({"ok": True, "models": registry.todos(),
-                         "asignados": registry.configurados(),
-                         "seleccion": registry.seleccion()})
+    return JSONResponse(
+        {
+            "ok": True,
+            "models": registry.todos(),
+            "asignados": registry.configurados(),
+            "seleccion": registry.seleccion(),
+        }
+    )
 
 
 @router.get("/api/ai/status")
@@ -119,8 +131,14 @@ async def ai_uso(request: Request, minutos: int = 1440):
     """Cifras reales de uso: peticiones, tokens, latencia y errores."""
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse({"ok": True, "resumen": await asyncio.to_thread(
-        stats.resumen, max(1, min(int(minutos), 60 * 24 * 30)))})
+    return JSONResponse(
+        {
+            "ok": True,
+            "resumen": await asyncio.to_thread(
+                stats.resumen, max(1, min(int(minutos), 60 * 24 * 30))
+            ),
+        }
+    )
 
 
 @router.post("/api/ai/chat")
@@ -130,13 +148,20 @@ async def ai_chat(request: Request, cuerpo: PeticionChat):
         return _no_autorizado()
     tarea = (cuerpo.tarea or "GENERAL").upper()
     if tarea not in registry.TAREAS:
-        return JSONResponse({"ok": False, "error": f"Tarea desconocida: {tarea}"},
-                            status_code=400)
+        return JSONResponse(
+            {"ok": False, "error": f"Tarea desconocida: {tarea}"}, status_code=400
+        )
     resultado = await asyncio.to_thread(
-        gateway.instancia().chat, cuerpo.mensajes, tarea,
-        vision=None, segundos=cuerpo.segundos, temperature=cuerpo.temperatura,
-        max_tokens=cuerpo.max_tokens, stream=False,
-        request_id=cuerpo.request_id)
+        gateway.instancia().chat,
+        cuerpo.mensajes,
+        tarea,
+        vision=None,
+        segundos=cuerpo.segundos,
+        temperature=cuerpo.temperatura,
+        max_tokens=cuerpo.max_tokens,
+        stream=False,
+        request_id=cuerpo.request_id,
+    )
     # El razonamiento interno del modelo no sale: solo la respuesta final.
     resultado.pop("raw", None)
     return JSONResponse(resultado)
@@ -152,41 +177,53 @@ async def ai_stream(request: Request, cuerpo: PeticionChat):
     if not _authorized(request):
         return _no_autorizado()
     if not Config.LLM_STREAM_ENABLED:
-        return JSONResponse({"ok": False, "error": "El streaming esta apagado "
-                                                  "(LLM_STREAM_ENABLED=0)."},
-                            status_code=409)
+        return JSONResponse(
+            {"ok": False, "error": "El streaming esta apagado (LLM_STREAM_ENABLED=0)."},
+            status_code=409,
+        )
     tarea = (cuerpo.tarea or "GENERAL").upper()
     if tarea not in registry.TAREAS:
-        return JSONResponse({"ok": False, "error": f"Tarea desconocida: {tarea}"},
-                            status_code=400)
+        return JSONResponse(
+            {"ok": False, "error": f"Tarea desconocida: {tarea}"}, status_code=400
+        )
 
     async def generador():
         # El hilo del proveedor mete los trozos en una cola y AVISA al bucle de
         # eventos. Antes se miraba una lista cada 30 ms: eso son 33 despertares
         # por segundo y por cliente, aunque no llegue ni un token, y cada token
-        #pagaba hasta 30 ms de espera. Con la cola, el generador se duerme
+        # pagaba hasta 30 ms de espera. Con la cola, el generador se duerme
         # hasta que hay algo de verdad que enviar (y un poco menos: si el
         # cliente se desconecta, el hilo no se queda empujando a la nada).
         import threading
 
-        cola: "asyncio.Queue[dict]" = asyncio.Queue()
+        cola: asyncio.Queue[dict] = asyncio.Queue()
         bucle = asyncio.get_running_loop()
         cerrado = threading.Event()
 
         def bombear(indice: int):
             try:
                 for evento in gateway.instancia().stream(
-                        cuerpo.mensajes, tarea, segundos=cuerpo.segundos,
-                        max_tokens=cuerpo.max_tokens, request_id=cuerpo.request_id):
+                    cuerpo.mensajes,
+                    tarea,
+                    segundos=cuerpo.segundos,
+                    max_tokens=cuerpo.max_tokens,
+                    request_id=cuerpo.request_id,
+                ):
                     if evento.get("type") == "token":
                         paquete = {"type": "token", "texto": evento.get("texto")}
                     elif evento.get("type") == "done":
-                        paquete = {"type": "done", "usage": evento.get("usage"),
-                                   "latency_ms": evento.get("latency_ms"),
-                                   "model": evento.get("model")}
+                        paquete = {
+                            "type": "done",
+                            "usage": evento.get("usage"),
+                            "latency_ms": evento.get("latency_ms"),
+                            "model": evento.get("model"),
+                        }
                     else:
-                        paquete = {"type": "error", "error": evento.get("error"),
-                                   "tipo": evento.get("tipo")}
+                        paquete = {
+                            "type": "error",
+                            "error": evento.get("error"),
+                            "tipo": evento.get("tipo"),
+                        }
                     bucle.call_soon_threadsafe(cola.put_nowait, paquete)
                     if paquete["type"] != "token":
                         break
@@ -195,7 +232,7 @@ async def ai_stream(request: Request, cuerpo: PeticionChat):
                 try:
                     bucle.call_soon_threadsafe(cola.put_nowait, {"type": "done"})
                 except RuntimeError:
-                    pass   # el bucle ya estaba cerrado: nada que hacer
+                    pass  # el bucle ya estaba cerrado: nada que hacer
 
         hilo = threading.Thread(target=bombear, args=(0,), daemon=True)
         hilo.start()
@@ -208,16 +245,18 @@ async def ai_stream(request: Request, cuerpo: PeticionChat):
                 # respuesta que nadie va a leer.
                 try:
                     gateway.instancia().cancelar(cuerpo.request_id)
-                except Exception as exc:  # noqa: BLE001
+                except Exception as exc:
                     log.debug("cancelar stream: %s", exc)
                 raise
             yield f"data: {json.dumps(evento, ensure_ascii=False)}\n\n"
             if evento.get("type") in ("done", "error"):
                 break
 
-    return StreamingResponse(generador(), media_type="text/event-stream",
-                             headers={"Cache-Control": "no-store",
-                                      "X-Accel-Buffering": "no"})
+    return StreamingResponse(
+        generador(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
 
 
 @router.post("/api/ai/test")
@@ -236,8 +275,9 @@ async def ai_cancel(request: Request, cuerpo: PeticionCancelar):
     """Corta una petición en marcha (o todas si no se dice cuál)."""
     if not _authorized(request):
         return _no_autorizado()
-    return JSONResponse(await asyncio.to_thread(gateway.instancia().cancelar,
-                                                cuerpo.request_id))
+    return JSONResponse(
+        await asyncio.to_thread(gateway.instancia().cancelar, cuerpo.request_id)
+    )
 
 
 @router.post("/api/ai/config")
@@ -252,8 +292,9 @@ async def ai_config(request: Request, cuerpo: PeticionConfig):
         await asyncio.to_thread(_guardar_clave, cuerpo.clave)
     datos = cuerpo.model_dump(exclude={"clave"})
     guardado = await asyncio.to_thread(registry.guardar_seleccion, datos)
-    return JSONResponse({"ok": True, "seleccion": guardado,
-                         "asignados": registry.configurados()})
+    return JSONResponse(
+        {"ok": True, "seleccion": guardado, "asignados": registry.configurados()}
+    )
 
 
 # --------------------------------------------------------------------------- #
@@ -273,7 +314,7 @@ def _guardar_clave(clave: str) -> bool:
     if ruta:
         try:
             if os.path.isfile(ruta):
-                with open(ruta, "r", encoding="utf-8-sig") as f:
+                with open(ruta, encoding="utf-8-sig") as f:
                     lineas = f.read().splitlines()
         except OSError as exc:
             log.warning("no se pudo leer keys.env: %s", exc)
@@ -291,7 +332,7 @@ def _guardar_clave(clave: str) -> bool:
         except OSError as exc:
             log.warning("no se pudo guardar la clave: %s", exc)
             return False
-    Config.GROQ_API_KEY = clave          # para que surta efecto sin reiniciar
+    Config.GROQ_API_KEY = clave  # para que surta efecto sin reiniciar
     os.environ["GROQ_API_KEY"] = clave
     log.info("clave de Groq guardada (no se muestra ni se registra).")
     return True

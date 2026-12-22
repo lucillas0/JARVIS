@@ -23,6 +23,7 @@ suponer. Los tres peticiones que-costó-dinero:
 
     python test_proveedores_opencode.py
 """
+
 from __future__ import annotations
 
 import sys
@@ -46,20 +47,34 @@ def comprobar(cond, texto):
 # que haya red ni de que haya un OpenCode arrancado.
 CATALOGO = {
     "all": [
-        {"id": "opencode", "key": False,
-         "env": ["OPENCODE_API_KEY"],
-         "models": {"space-bunny-free": {"cost": {"input": 0, "output": 0}},
-                    "glm-5.3-flash-free": {"cost": {"input": 0, "output": 0}}}},
-        {"id": "groq", "key": True,
-         "env": ["GROQ_API_KEY"],
-         "models": {"llama-3.3-70b-versatile": {"cost": {"input": 0.59, "output": 0.79}},
-                    "allam-2-7b": {"cost": {"input": 0, "output": 0}}}},
-        {"id": "meta", "key": False,
-         "env": ["META_MODEL_API_KEY"],
-         "models": {"muse-spark-1.3": {"cost": {"input": 1.25, "output": 4.25}},
-                    "muse-spark-1.3-contributor": {"cost": {"input": 0.1, "output": 0.2}}}},
-        {"id": "anthropic", "key": False,
-         "env": ["ANTHROPIC_API_KEY"], "models": {}},
+        {
+            "id": "opencode",
+            "key": False,
+            "env": ["OPENCODE_API_KEY"],
+            "models": {
+                "space-bunny-free": {"cost": {"input": 0, "output": 0}},
+                "glm-5.3-flash-free": {"cost": {"input": 0, "output": 0}},
+            },
+        },
+        {
+            "id": "groq",
+            "key": True,
+            "env": ["GROQ_API_KEY"],
+            "models": {
+                "llama-3.3-70b-versatile": {"cost": {"input": 0.59, "output": 0.79}},
+                "allam-2-7b": {"cost": {"input": 0, "output": 0}},
+            },
+        },
+        {
+            "id": "meta",
+            "key": False,
+            "env": ["META_MODEL_API_KEY"],
+            "models": {
+                "muse-spark-1.3": {"cost": {"input": 1.25, "output": 4.25}},
+                "muse-spark-1.3-contributor": {"cost": {"input": 0.1, "output": 0.2}},
+            },
+        },
+        {"id": "anthropic", "key": False, "env": ["ANTHROPIC_API_KEY"], "models": {}},
     ],
     "connected": ["opencode", "groq", "google"],
     "default": {"opencode": "big-pickle"},
@@ -80,6 +95,7 @@ class _ClienteFalso:
 
 def _ClienteFalso_que_devuelve(catalogo):
     """Un cliente igual, pero que contesta el catálogo que se le pase."""
+
     def fabrica(url="", username="", password="", timeout=0.0, **kwargs):
         c = _ClienteFalso(url, username, password, timeout, **kwargs)
         c._cat = catalogo
@@ -89,6 +105,7 @@ def _ClienteFalso_que_devuelve(catalogo):
 
         c.get = get
         return c
+
     return fabrica
 
 
@@ -96,6 +113,7 @@ def main_() -> int:
     print("PROVEEDORES DE OPENCODE · que elija uno que funcione de verdad")
 
     import orchestrator.service as svc
+
     cliente_original = svc.OpenCodeClient
     try:
         return _comprobaciones(svc)
@@ -111,64 +129,175 @@ def _comprobaciones(svc) -> int:
     # --- 1. El catálogo se lee entero, no la lista de activos ---------
     cat = svc.proveedores("http://x")
     comprobar(cat.get("ok") is True, "lee el catálogo")
-    comprobar(cat.get("total") == 4,
-              f"y salen los 4 proveedores del catálogo (no 0): {cat.get('total')}")
-    comprobar(sorted(cat.get("conectados") or []) == ["google", "groq", "opencode"],
-              f"y sabe cuáles están conectados: {cat.get('conectados')}")
+    comprobar(
+        cat.get("total") == 4,
+        f"y salen los 4 proveedores del catálogo (no 0): {cat.get('total')}",
+    )
+    comprobar(
+        sorted(cat.get("conectados") or []) == ["google", "groq", "opencode"],
+        f"y sabe cuáles están conectados: {cat.get('conectados')}",
+    )
 
     # --- 2. Con la realidad de este contenedor: solo Groq tiene clave --
-    el = svc.elegir_modelo("http://x")
-    comprobar(el.get("ok") is False,
-              "con SOLO la clave de Groq no elige nada (ese no funciona)")
-    comprobar("OPENCODE_API_KEY" in str(el.get("error", "")),
-              "y dice exactamente qué clave falta")
-    comprobar("groq" in svc._SIN_SOPORTE,
-              "Groq NO está descartado por ser popular, sino por estar medido "
-              "que OpenCode 1.19 lo rechaza")
+    el = svc.elegir_modelo("http://x", version="1.19.0")
+    comprobar(
+        el.get("ok") is False,
+        "con SOLO la clave de Groq no elige nada (ese no funciona)",
+    )
+    comprobar(
+        "OPENCODE_API_KEY" in str(el.get("error", "")),
+        "y dice exactamente qué clave falta",
+    )
+    comprobar(
+        {"groq", "google"} <= set(svc._SIN_SOPORTE),
+        "Groq y Google NO están descartados por ser populares, sino por "
+        "estar medido que OpenCode 1.x los rechaza",
+    )
+    comprobar(
+        svc._proveedores_no_soportados("2.0.0") == frozenset(),
+        "en OpenCode 2.x no se hereda la exclusión de la serie 1.x",
+    )
 
     # --- 3. Con la clave del Zen, elige el suyo y gratis ---------------
-    cat_zen = {**CATALOGO,
-               "all": [p if p["id"] != "opencode" else {**p, "key": True}
-                       for p in CATALOGO["all"]]}
+    cat_zen = {
+        **CATALOGO,
+        "all": [
+            p if p["id"] != "opencode" else {**p, "key": True} for p in CATALOGO["all"]
+        ],
+    }
     svc.OpenCodeClient = _ClienteFalso_que_devuelve(cat_zen)
     el = svc.elegir_modelo("http://x")
     comprobar(el.get("ok") is True, "con OPENCODE_API_KEY sí elige")
-    comprobar(el.get("proveedor") == "opencode",
-              f"y elige el de OpenCode: {el.get('proveedor')}")
+    comprobar(
+        el.get("proveedor") == "opencode",
+        f"y elige el de OpenCode: {el.get('proveedor')}",
+    )
     comprobar(el.get("gratis") is True, "y elige uno gratis")
-    comprobar((el.get("ref") or {}).get("providerID") == "opencode"
-              and (el.get("ref") or {}).get("id"),
-              f"y lo devuelve con la forma que quiere OpenCode: {el.get('ref')}")
+    comprobar(
+        (el.get("ref") or {}).get("providerID") == "opencode"
+        and (el.get("ref") or {}).get("id"),
+        f"y lo devuelve con la forma que quiere OpenCode: {el.get('ref')}",
+    )
 
     # --- 4. Con clave de Meta, elige Muse Spark ------------------------
-    cat_meta = {**CATALOGO,
-                "all": [p if p["id"] != "meta" else {**p, "key": True}
-                        for p in CATALOGO["all"]]}
+    cat_meta = {
+        **CATALOGO,
+        "all": [
+            p if p["id"] != "meta" else {**p, "key": True} for p in CATALOGO["all"]
+        ],
+    }
     svc.OpenCodeClient = _ClienteFalso_que_devuelve(cat_meta)
     el = svc.elegir_modelo("http://x")
-    comprobar(el.get("proveedor") == "meta",
-              f"con META_MODEL_API_KEY elige Meta (Muse Spark): {el.get('proveedor')}")
-    comprobar(str(el.get("modelo", "")).startswith("muse-spark"),
-              f"y el modelo es de Muse Spark: {el.get('modelo')}")
+    comprobar(
+        el.get("proveedor") == "meta",
+        f"con META_MODEL_API_KEY elige Meta (Muse Spark): {el.get('proveedor')}",
+    )
+    comprobar(
+        str(el.get("modelo", "")).startswith("muse-spark"),
+        f"y el modelo es de Muse Spark: {el.get('modelo')}",
+    )
 
     # --- 5. Aunque haya clave de Groq, no la elige por delante ---------
-    cat_ambos = {**CATALOGO,
-                 "all": [p if p["id"] != "opencode" else {**p, "key": True}
-                         for p in CATALOGO["all"]]}
+    cat_ambos = {
+        **CATALOGO,
+        "all": [
+            p if p["id"] != "opencode" else {**p, "key": True} for p in CATALOGO["all"]
+        ],
+    }
     svc.OpenCodeClient = _ClienteFalso_que_devuelve(cat_ambos)
     el = svc.elegir_modelo("http://x")
-    comprobar(el.get("proveedor") == "opencode",
-              "con Groq y Zen puestos, manda el de OpenCode, no el de Groq")
+    comprobar(
+        el.get("proveedor") == "opencode",
+        "con Groq y Zen puestos, manda el de OpenCode, no el de Groq",
+    )
+
+    # --- 5b. El modelo pedido se valida antes de abrir sesión ----------
+    cat_completo = {
+        **CATALOGO,
+        "all": [
+            {**p, "key": True}
+            for p in CATALOGO["all"]
+            if p["id"] in ("opencode", "groq", "meta")
+        ]
+        + [
+            {
+                "id": "google",
+                "key": True,
+                "env": ["GEMINI_API_KEY"],
+                "models": {"gemini-valido": {"cost": {"input": 1, "output": 2}}},
+            }
+        ],
+    }
+    svc.OpenCodeClient = _ClienteFalso_que_devuelve(cat_completo)
+    malo_groq = svc.resolver_modelo(
+        "http://x",
+        solicitado="groq/llama-3.3-70b-versatile",
+        permitir_automatico=False,
+        version="1.19.0",
+    )
+    comprobar(
+        malo_groq.get("ok") is False and "no sirve" in str(malo_groq.get("error")),
+        "un Groq pedido a mano en 1.19 falla antes de abrir sesión",
+    )
+    malo_google = svc.resolver_modelo(
+        "http://x",
+        solicitado="google/gemini-valido",
+        permitir_automatico=False,
+        version="1.19.0",
+    )
+    comprobar(
+        malo_google.get("ok") is False and "no sirve" in str(malo_google.get("error")),
+        "un Google pedido a mano en 1.19 falla antes de abrir sesión",
+    )
+    bueno_zen = svc.resolver_modelo(
+        "http://x",
+        solicitado="opencode/glm-5.3-flash-free",
+        permitir_automatico=False,
+        version="1.19.0",
+    )
+    comprobar(
+        bueno_zen.get("ok") is True
+        and bueno_zen.get("final") == "opencode/glm-5.3-flash-free",
+        "un Zen válido con clave pasa la validación",
+    )
+    por_defecto = svc.resolver_modelo(
+        "http://x",
+        solicitado="groq/llama-3.3-70b-versatile",
+        permitir_automatico=True,
+        version="1.19.0",
+    )
+    comprobar(
+        por_defecto.get("ok") is True
+        and por_defecto.get("automatico") is True
+        and por_defecto.get("proveedor") == "opencode",
+        "un valor por defecto inválido se sustituye por uno válido",
+    )
+    moderno = svc.resolver_modelo(
+        "http://x",
+        solicitado="groq/llama-3.3-70b-versatile",
+        permitir_automatico=False,
+        version="2.0.0",
+    )
+    comprobar(
+        moderno.get("ok") is True,
+        "en OpenCode 2.x un Groq con clave ya no se descarta a ciegas",
+    )
 
     # --- 6. La forma del modelo ---------------------------------------
     print()
     for texto, esperado in (
-            ("opencode/space-bunny-free",
-             {"id": "space-bunny-free", "providerID": "opencode"}),
-            ("groq/llama-3.3-70b-versatile",
-             {"id": "llama-3.3-70b-versatile", "providerID": "groq"}),
-            ("big-pickle", {"id": "big-pickle"}),
-            ("", {}), (None, {})):
+        (
+            "opencode/space-bunny-free",
+            {"id": "space-bunny-free", "providerID": "opencode"},
+        ),
+        (
+            "groq/llama-3.3-70b-versatile",
+            {"id": "llama-3.3-70b-versatile", "providerID": "groq"},
+        ),
+        ("big-pickle", {"id": "big-pickle"}),
+        ("", {}),
+        (None, {}),
+    ):
         got = svc.formatear_modelo(texto)
         comprobar(got == esperado, f"formatear_modelo({texto!r}) -> {got}")
 

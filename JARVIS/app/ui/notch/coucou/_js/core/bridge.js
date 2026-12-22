@@ -33,7 +33,7 @@ async function callOrThrow(cmd, args) {
     void args;
     throw new Error("sin Tauri");
 }
-// â”€â”€ JARVIS: el chat y el resto van al Cerebro â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€â”€
+// ── JARVIS: el chat y el resto van al Cerebro ───────────────────────────────
 const CEREBRO = "ws://127.0.0.1:8000/ws";
 let socket = null;
 let reconnectTimer = null;
@@ -69,12 +69,12 @@ function conecta() {
         for (const [id, pending] of pendientes) {
             clearTimeout(pending.timer);
             pendientes.delete(id);
-            pending.reject(new Error("Se perdiÃ³ la conexiÃ³n con JARVIS; vuelve a enviar el mensaje."));
+            pending.reject(new Error("Se perdió la conexión con JARVIS; vuelve a enviar el mensaje."));
         }
         for (const [id, pending] of previewsPendientes) {
             clearTimeout(pending.timer);
             previewsPendientes.delete(id);
-            pending.reject(new Error("Se perdiÃ³ la conexiÃ³n con JARVIS al leer el documento."));
+            pending.reject(new Error("Se perdió la conexión con JARVIS al leer el documento."));
         }
         reconnectTimer = setTimeout(conecta, 1500);
     };
@@ -123,7 +123,7 @@ function esperaConexion(timeoutMs = 5000) {
         const deadline = Date.now() + timeoutMs;
         const check = () => {
             if (socket?.readyState === WebSocket.OPEN) return resolve(socket);
-            if (Date.now() >= deadline) return reject(new Error("JARVIS no estÃ¡ conectado. Comprueba que el Brain estÃ© iniciado."));
+            if (Date.now() >= deadline) return reject(new Error("JARVIS no está conectado. Comprueba que el Brain esté iniciado."));
             setTimeout(check, 100);
         };
         check();
@@ -134,7 +134,7 @@ function pideAlCerebro(mensaje, ms = 120000) {
     return esperaConexion(Math.min(ms, 8000)).then((current) => new Promise((resolve, reject) => {
         const timer = setTimeout(() => {
             pendientes.delete(id);
-            reject(new Error("JARVIS tardÃ³ demasiado en responder. El mensaje sigue en el historial; puedes volver a intentarlo."));
+            reject(new Error("JARVIS tardó demasiado en responder. El mensaje sigue en el historial; puedes volver a intentarlo."));
         }, ms);
         pendientes.set(id, { resolve, reject, timer });
         try { current.send(JSON.stringify({ ...mensaje, id, request_id: id })); }
@@ -159,12 +159,12 @@ function previsualizaArchivo(path) {
     const requestId = `coucou-file-${Date.now()}-${++contador}`;
     return esperaConexion(8000).then((current) => new Promise((resolve, reject) => {
         if (!current || current.readyState !== WebSocket.OPEN) {
-            reject(new Error("JARVIS perdiÃ³ la conexiÃ³n antes de leer el documento."));
+            reject(new Error("JARVIS perdió la conexión antes de leer el documento."));
             return;
         }
         const timer = setTimeout(() => {
             previewsPendientes.delete(requestId);
-            reject(new Error("JARVIS tardÃ³ demasiado en leer el documento."));
+            reject(new Error("JARVIS tardó demasiado en leer el documento."));
         }, 30000);
         previewsPendientes.set(requestId, { resolve, reject, timer, name });
         try {
@@ -176,9 +176,25 @@ function previsualizaArchivo(path) {
         }
     }));
 }
+/** Agentes con chat propio: su conversación la lleva brain/agentes_chat.py. */
+const AGENTES = new Set(["integration_claude", "agent_opencode", "agent_codex", "freebuff"]);
+export const esAgente = (id) => AGENTES.has(id);
+export async function pideAgente(id, accion = "", cuerpo = null) {
+    const token = (await globalThis.jarvisNotchNet?.token?.()) || "";
+    const r = await fetch(`http://127.0.0.1:8000/api/agentes/${id}${accion}`, {
+        method: accion ? "POST" : "GET",
+        cache: "no-store",
+        headers: { "Content-Type": "application/json", ...(token ? { "X-Jarvis-Token": token } : {}) },
+        body: accion ? JSON.stringify(cuerpo ?? {}) : undefined,
+    });
+    if (!r.ok) throw new Error(`El cerebro respondió con HTTP ${r.status}.`);
+    const d = await r.json();
+    if (!d.ok) throw new Error(d.error || "El agente no pudo hacerlo.");
+    return d;
+}
 /** Las pastillas que el usuario tiene declaradas, con JARVIS como principal. */
 const DECLARADAS = [
-    "integration_claude", // Visual Studio Code
+    "integration_claude", // Claude Code
     "agent_opencode", // OpenCode
     "freebuff", // Freebuff
     "agent_codex",
@@ -186,7 +202,7 @@ const DECLARADAS = [
 const AJUSTES = {
     soundEnabled: true,
     soundVolume: 0.12,
-    autoCloseInterval: 15,
+    autoCloseInterval: 5,
     openOnHover: true,
     absenceInterval: 180,
     activeIntegrations: DECLARADAS,
@@ -270,7 +286,16 @@ export const Bridge = {    boot: async () => {
     approvalAnswer: (requestId, answers) => call("approval_answer", { requestId, answers }),
     approvalDecline: (requestId) => call("approval_decline", { requestId }),
     /** Aqui es donde el chat de Coucou pasa a hablar con el Cerebro de JARVIS. */
-    chatSend: async (query, context) => {
+    chatSend: async (query, context, agente = State.focusId) => {
+        if (esAgente(agente)) {
+            await pideAgente(agente, "/chat", { texto: query, archivo: context?.kind === "file" ? context.path : "" });
+            let d;
+            do {
+                await new Promise((r) => setTimeout(r, 1000));
+                d = await pideAgente(agente);
+            } while (d.ocupado);
+            return { text: d.mensajes.at(-1)?.content ?? "" };
+        }
         const requestId = `coucou-${++contador}`;
         const content = String(context?.content || "");
         const message = context?.kind === "file"
@@ -279,10 +304,16 @@ export const Bridge = {    boot: async () => {
         return pideAlCerebro({ type: "user_message", message, input_mode: "text", speak: false,
             request_id: requestId, id: requestId }, 180000);
     },
+    /** La conversación de la pastilla enfocada: la de JARVIS o la del agente. */
+    conversacion: async (agente = State.focusId) => esAgente(agente)
+        ? (await pideAgente(agente)).mensajes
+        : host()?.getConversation?.(100),
     chatReset: async () => {
         // JARVIS owns the persistent conversation. "New chat" must never delete
         // it; refresh the canonical transcript instead of making a local fork.
-        const rows = await host()?.getConversation?.(100);
+        const foco = State.focusId;
+        const rows = await Bridge.conversacion(foco);
+        if (foco !== State.focusId) return true;
         if (!Array.isArray(rows)) throw new Error("No se pudo sincronizar el historial de JARVIS.");
         State.chatHistory = rows.map((row, index) => ({ id: row.id || `history-${index}`, role: row.role, content: row.content }))
             .filter((row) => (row.role === "user" || row.role === "assistant") && row.content);
@@ -292,7 +323,10 @@ export const Bridge = {    boot: async () => {
     chatModels: async () => { throw new Error("El chat del notch usa los modelos configurados en JARVIS."); },
     localSetKey: (url, key) => call("local_set_key", { url, key }),
     localConnect: (provider, url) => callOrThrow("local_connect", { provider, url }),
-    ingestFile: (path) => previsualizaArchivo(path),
+    // Un agente abre el archivo él mismo (también imágenes y PDF): basta la ruta.
+    ingestFile: async (path) => esAgente(State.focusId)
+        ? { path, name: String(path).split(/[\\/]/).pop() }
+        : previsualizaArchivo(path),
     secretPresent: (key) => call("secret_present", { key }),
     secretSet: (key, value) => callOrThrow("secret_set", { key, value }),
     secretClear: (key) => call("secret_clear", { key }),

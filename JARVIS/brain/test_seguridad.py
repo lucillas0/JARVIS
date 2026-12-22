@@ -16,6 +16,7 @@ Aqui se comprueba lo que de verdad importa:
 
     python brain/test_seguridad.py
 """
+
 from __future__ import annotations
 
 import asyncio
@@ -93,18 +94,23 @@ def probar_todas_las_rutas() -> None:
     """
     seccion("1. Ninguna ruta de la API se sirve sin token")
     import main
-
     from rutas_reales import todas_las_rutas
 
     todas = todas_las_rutas(main.app)
-    api = [r for r in todas
-           if r["tipo"] == "http"
-           and (r["ruta"].startswith("/api/")
-                or r["ruta"].startswith("/automatizaciones/"))
-           and "OPTIONS" not in r["metodo"]]
-    comprobar(len(api) > 60,
-              f"el brain expone {len(api)} rutas de API (contadas las montadas "
-              f"por include_router)")
+    api = [
+        r
+        for r in todas
+        if r["tipo"] == "http"
+        and (
+            r["ruta"].startswith("/api/") or r["ruta"].startswith("/automatizaciones/")
+        )
+        and "OPTIONS" not in r["metodo"]
+    ]
+    comprobar(
+        len(api) > 60,
+        f"el brain expone {len(api)} rutas de API (contadas las montadas "
+        f"por include_router)",
+    )
 
     middleware = main._token_en_las_api
     sin_token = []
@@ -115,9 +121,11 @@ def probar_todas_las_rutas() -> None:
         if paso:
             sin_token.append(f"{metodo} {ruta['ruta']}")
 
-    comprobar(not sin_token,
-              f"las {len(api)} rutas rechazan sin token"
-              + (f" (abiertas: {', '.join(sin_token[:6])})" if sin_token else ""))
+    comprobar(
+        not sin_token,
+        f"las {len(api)} rutas rechazan sin token"
+        + (f" (abiertas: {', '.join(sin_token[:6])})" if sin_token else ""),
+    )
 
 
 def probar_con_token() -> None:
@@ -132,7 +140,8 @@ def probar_con_token() -> None:
     comprobar(paso == 1, "el token bueno deja pasar")
 
     _salida, paso = _ejecutar(
-        middleware, PeticionFalsa("este-no-es-el-token", "GET", "/api/config"))
+        middleware, PeticionFalsa("este-no-es-el-token", "GET", "/api/config")
+    )
     comprobar(paso == 0, "un token inventado no deja pasar")
 
 
@@ -170,11 +179,11 @@ def probar_abiertas() -> None:
     # Estas ya no se sirven sin sesion.
     for ruta in ("/live", "/ui", "/board", "/config", "/setup", "/modo"):
         _salida, paso = _ejecutar(middleware, PeticionFalsa("", "GET", ruta))
-        comprobar(paso == 0,
-                  f"{ruta} pide sesion (antes se servia a cualquiera)")
+        comprobar(paso == 0, f"{ruta} pide sesion (antes se servia a cualquiera)")
 
     # Y con sesion, pasan.
     import auth
+
     bueno = auth.token()
     for ruta in ("/live", "/ui", "/board", "/config", "/setup"):
         _salida, paso = _ejecutar(middleware, PeticionFalsa(bueno, "GET", ruta))
@@ -186,7 +195,8 @@ def probar_options() -> None:
     import main
 
     _salida, paso = _ejecutar(
-        main._token_en_las_api, PeticionFalsa("", "OPTIONS", "/api/config"))
+        main._token_en_las_api, PeticionFalsa("", "OPTIONS", "/api/config")
+    )
     comprobar(paso == 1, "OPTIONS no se bloquea, o el navegador no puede llamar")
 
 
@@ -196,6 +206,7 @@ def probar_no_roto() -> None:
 
     comprobar(callable(main._token_en_las_api), "esta enganchado como middleware")
     import inspect
+
     src = inspect.getsource(main._token_en_las_api)
     for pieza in ("OPTIONS", "/api/", "/automatizaciones/", "_exige_token"):
         comprobar(pieza in src, f"sabe de {pieza}")
@@ -212,45 +223,56 @@ def probar_paginas_siguen_sirviendo() -> None:
     si lleva lo que su JS necesita para que las peticiones funcionen.
     """
     seccion("7. Las paginas no publican el token, y siguen hablando con su API")
-    import main
     import auth
+    import main
 
     token = auth.token()
 
-    for ruta, funcion in (("/config", "config_page"), ("/setup", "setup_page"),
-                          ("/modo", "modo_page"), ("/board", "board_page"),
-                          ("/ui", "ui_page")):
-        fn = getattr(main, funcion, None)
+    # La pizarra vive en routes_board desde la 2ª extracción del main.
+    import routes_board
+
+    for ruta, modulo, funcion in (
+        ("/config", main, "config_page"),
+        ("/setup", main, "setup_page"),
+        ("/modo", main, "modo_page"),
+        ("/board", routes_board, "board_page"),
+        ("/ui", main, "ui_page"),
+    ):
+        fn = getattr(modulo, funcion, None)
         if fn is None:
             comprobar(False, f"{ruta}: no encuentro su handler")
             continue
         try:
             args = ()
             import inspect
+
             if len(inspect.signature(fn).parameters) > 0:
                 # Las que reciben la peticion (para poder mirar la sesion).
                 args = (PeticionFalsa(token, "GET", ruta),)
             salida = asyncio.run(fn(*args))
             html = bytes(salida.body).decode("utf-8", "replace")
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             comprobar(False, f"{ruta} se sirve ({type(exc).__name__}: {exc})")
             continue
         # Lo que hay que comprobar es que el VALOR del token no este en la
         # pagina. El nombre de la variable puede quedar en un comentario o en
         # una referencia que ya no lleva ningun token.
-        comprobar(token not in html,
-                  f"{ruta} NO lleva el token de sesion en la pagina")
-        comprobar("window.fetch" in html,
-                  f"{ruta} envuelve sus fetch para que lleven la sesion")
+        comprobar(token not in html, f"{ruta} NO lleva el token de sesion en la pagina")
+        comprobar(
+            "window.fetch" in html,
+            f"{ruta} envuelve sus fetch para que lleven la sesion",
+        )
 
     # /live lo sirve otro modulo (live_dashboard), y su HTML lleva el token.
     try:
         import live_dashboard
-        salida = asyncio.run(live_dashboard.live_page(
-            PeticionFalsa(token, "GET", "/live")))
+
+        salida = asyncio.run(
+            live_dashboard.live_page(PeticionFalsa(token, "GET", "/live"))
+        )
         html = bytes(salida.body).decode("utf-8", "replace")
         comprobar(token not in html, "/live NO lleva el token de sesion")
-    except Exception as exc:  # noqa: BLE001
+    except Exception as exc:
         comprobar(False, f"/live se sirve ({type(exc).__name__}: {exc})")
 
 
@@ -274,8 +296,9 @@ def probar_token_no_se_rota() -> None:
 
     # 1. Con el fichero bien, se lee y se respeta.
     comprobar(auth.token() == "TOKEN-NO-SE-ROTA", "se lee el token que ya hay")
-    comprobar(ruta.read_text(encoding="utf-8").strip() == "TOKEN-NO-SE-ROTA",
-              "y no lo cambia")
+    comprobar(
+        ruta.read_text(encoding="utf-8").strip() == "TOKEN-NO-SE-ROTA", "y no lo cambia"
+    )
 
     # 2. Si no se puede leer, avisa en vez de sobrescribir.
     # Se sustituye SOLO la lectura de ese fichero (no se puede cambiar
@@ -299,8 +322,9 @@ def probar_token_no_se_rota() -> None:
     finally:
         type(ruta).read_text = original_read
     comprobar(fallo, "si el token no se puede leer, lo dice en vez de rotarlo")
-    comprobar(ruta.read_text(encoding="utf-8") == bueno,
-              "y el fichero se queda como estaba")
+    comprobar(
+        ruta.read_text(encoding="utf-8") == bueno, "y el fichero se queda como estaba"
+    )
 
     # 3. Cleanup: si estaba, se devuelve el token bueno.
     ruta.write_text(bueno, encoding="utf-8")
@@ -321,50 +345,84 @@ def probar_flujo_de_sesion() -> None:
     claves de API en claro.
     """
     seccion("8. El flujo de sesion, como lo vive un navegador")
-    from fastapi.testclient import TestClient
     import auth
     import main
+    from fastapi.testclient import TestClient
 
     token = auth.token()
     cliente = TestClient(main.app, follow_redirects=False)
 
     # --- 1. Sin sesion, el panel no se sirve ----------------------------
     r = cliente.get("/live")
-    comprobar(r.status_code in (303, 307, 302),
-              f"sin sesion, /live no se sirve (dio {r.status_code})")
-    comprobar("/entrar" in str(r.headers.get("location", "")),
-              f"y te mandan a la puerta de entrada: {r.headers.get('location')}")
+    comprobar(
+        r.status_code in (303, 307, 302),
+        f"sin sesion, /live no se sirve (dio {r.status_code})",
+    )
+    comprobar(
+        "/entrar" in str(r.headers.get("location", "")),
+        f"y te mandan a la puerta de entrada: {r.headers.get('location')}",
+    )
 
     # --- 2. La puerta de entrada es publica ----------------------------
     r = cliente.get("/entrar")
     comprobar(r.status_code == 200, "la puerta de entrada se sirve sin sesion")
     html = r.text
-    comprobar("JARVIS_TOKEN" not in html or token not in html,
-              "y no publica ningun token")
+    comprobar(
+        "JARVIS_TOKEN" not in html or token not in html, "y no publica ningun token"
+    )
 
-    # --- 3. Con un token MAL, no entra ----------------------------------
-    r = cliente.post("/entrar", json={"token": "este-no-es-el-token"})
-    comprobar(r.status_code == 401, f"con un token falso, no entra (dio {r.status_code})")
+    # --- 3. Primera vez: se crea la contraseña (es lo que hace /entrar) -
+    # En este proceso el DATA_DIR es temporal: nunca hay acceso previo, asi
+    # que la primera contraseña que llega es la que se queda. Es lo mismo
+    # que ve el señor al arrancar por primera vez.
+    import auth as _auth_entrar
 
-    # --- 4. Con el token bueno, cookie y panel --------------------------
-    r = cliente.post("/entrar", json={"token": token})
-    comprobar(r.status_code == 200, f"con el token bueno, entra (dio {r.status_code})")
+    if _auth_entrar.acceso_ya_configurado():
+        _auth_entrar.acceso_path().unlink()
+    CLAVE = "clave-de-prueba-123"
+    r = cliente.post("/entrar", json={"password": CLAVE})
+    comprobar(
+        r.status_code == 401,
+        f"la primera vez, sin el codigo de instalacion no crea nada (dio {r.status_code})",
+    )
+    r = cliente.post("/entrar", json={"password": CLAVE, "token": token})
+    comprobar(
+        r.status_code == 200,
+        f"la primera vez, con el codigo de instalacion, crea acceso (dio {r.status_code})",
+    )
+
+    # --- 4. Con la contraseña MAL, no entra -----------------------------
+    r = cliente.post("/entrar", json={"password": "esta-no-es"})
+    comprobar(
+        r.status_code == 401, f"con la contraseña falsa, no entra (dio {r.status_code})"
+    )
+
+    # --- 4b. Con la buena, cookie y panel -------------------------------
+    r = cliente.post("/entrar", json={"password": CLAVE})
+    comprobar(
+        r.status_code == 200, f"con la contraseña buena, entra (dio {r.status_code})"
+    )
     cookie = r.headers.get("set-cookie", "")
     comprobar("jarvis_sesion=" in cookie, "y deja la cookie de sesion")
-    comprobar("HttpOnly" in cookie,
-              "que es HttpOnly: el JavaScript de la pagina no puede leerla")
-    comprobar("samesite=strict" in cookie.lower(),
-              "y SameSite=Strict (para que no viaje a otros sitios)")
+    comprobar(
+        "HttpOnly" in cookie,
+        "que es HttpOnly: el JavaScript de la pagina no puede leerla",
+    )
+    comprobar(
+        "samesite=strict" in cookie.lower(),
+        "y SameSite=Strict (para que no viaje a otros sitios)",
+    )
 
     # Con la cookie puesta, el panel se sirve.
     r = cliente.get("/live")
     comprobar(r.status_code == 200, f"con sesion, /live se sirve (dio {r.status_code})")
-    comprobar(token not in r.text,
-              "y su HTML NO lleva el token de sesion dentro")
+    comprobar(token not in r.text, "y su HTML NO lleva el token de sesion dentro")
 
     # --- 5. Y la API contesta con la cookie ----------------------------
     r = cliente.get("/api/cmd/estado")
-    comprobar(r.status_code == 200, f"con sesion, la API contesta (dio {r.status_code})")
+    comprobar(
+        r.status_code == 200, f"con sesion, la API contesta (dio {r.status_code})"
+    )
 
     # --- 6. /wa y /mic_audio PIDE token --------------------------------
     # Dan control del cerebro entero (133 herramientas), asi que sin
@@ -374,18 +432,24 @@ def probar_flujo_de_sesion() -> None:
     for ruta in ("/wa", "/mic_audio"):
         limpio = TestClient(main.app, follow_redirects=False)
         r = limpio.post(ruta, json={"sender": "x", "message": "hola"})
-        comprobar(r.status_code == 401,
-                  f"{ruta} pide token (dio {r.status_code})")
-        r = limpio.post(ruta, json={"sender": "x", "message": "hola"},
-                        headers={"X-Jarvis-Token": token})
-        comprobar(r.status_code != 401,
-                  f"y con token, {ruta} si funciona (dio {r.status_code})")
+        comprobar(r.status_code == 401, f"{ruta} pide token (dio {r.status_code})")
+        r = limpio.post(
+            ruta,
+            json={"sender": "x", "message": "hola"},
+            headers={"X-Jarvis-Token": token},
+        )
+        comprobar(
+            r.status_code != 401,
+            f"y con token, {ruta} si funciona (dio {r.status_code})",
+        )
 
     # --- 7. Y el token NO se puede sacar de la pagina -------------------
     r = cliente.get("/config")
     if r.status_code == 200:
-        comprobar(token not in r.text,
-                  "la pagina de configuracion tampoco lleva el token dentro")
+        comprobar(
+            token not in r.text,
+            "la pagina de configuracion tampoco lleva el token dentro",
+        )
 
 
 def main_() -> int:

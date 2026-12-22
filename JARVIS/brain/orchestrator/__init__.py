@@ -10,8 +10,17 @@ corrige e implementa. Cada uno en su sitio:
 Nada aquí simula a OpenCode: si el servidor no está, se dice que no está.
 """
 
-from . import adapter, client, inbox, manager, planner, service, store  # noqa: F401
-from .manager import TaskManager, get_manager  # noqa: F401
+from . import adapter, client, inbox, manager, planner, service, store
+from .manager import TaskManager, get_manager
 
-__all__ = ["adapter", "client", "inbox", "manager", "planner", "service",
-           "store", "TaskManager", "get_manager"]
+__all__ = [
+    "TaskManager",
+    "adapter",
+    "client",
+    "get_manager",
+    "inbox",
+    "manager",
+    "planner",
+    "service",
+    "store",
+]

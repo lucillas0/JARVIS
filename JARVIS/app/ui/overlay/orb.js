@@ -1,19 +1,14 @@
-/* JARVIS en el overlay Win+J: el MISMO orbe que el de la ventana principal.
-   Se renderiza con el mismo pipeline (bloom + aberración cromática) dentro de
-   su propio marco, y se construye capa a capa con la misma secuencia. */
+/* El orbe de Win+J se integra con la retícula mediante un lienzo transparente. */
 import { createOrbScene } from '../ultron-orb.js';
 
 const stage = document.getElementById('orbStage');
-const orb = createOrbScene(stage, { transparent: false, lite: true });
+const orb = createOrbScene(stage, { transparent: true, lite: true });
 orb.setCompact(true);
 orb.setMode('idle');
 orb.setLevel(0);
 
-// El orbe nace oculto y lo construye app.js al mostrar la pizarra, para que
-// la secuencia no se pierda antes de abrirse. Aquí solo se queda disponible.
-// (Antes había un temporizador que lo construía solo a los 3,5 s de cargar la
-// página: como la ventana se reutiliza oculta, el orbe quedaba ya montado y
-// al abrir se veía completo un instante antes de la animación.)
+// El módulo puede cargar después de que ya se haya mostrado la pizarra.
+orb.skipIntro();
 window.__jarvisOrb = orb;
 
 // Conexión independiente al WS del brain (puerto 8000)
