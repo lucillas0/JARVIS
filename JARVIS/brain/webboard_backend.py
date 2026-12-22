@@ -20,6 +20,7 @@ import time
 from pathlib import Path
 
 from errores import silenciado
+from path_security import resolve_user_path
 
 log = logging.getLogger("webboard")
 
@@ -354,7 +355,10 @@ def list_dir(directorio: str | None) -> dict:
             "entries": recientes,
         }
     try:
-        base = Path(directorio).expanduser().resolve()
+        safe_path = resolve_user_path(directorio, must_exist=True)
+        if not safe_path:
+            return list_dir(None)
+        base = Path(safe_path)
     except Exception:
         return list_dir(None)
     if not base.is_dir():
@@ -585,28 +589,34 @@ def abrir(item: dict) -> dict:
         return {"ok": False, "error": "no hay nada que abrir"}
     try:
         if os.name == "nt":
-            if os.path.exists(ruta):
-                os.startfile(ruta)
+            from tools.system_tools import (
+                _launch_native, _resolve_open_target, _safe_open_path,
+            )
+            safe_path = _safe_open_path(ruta)
+            if safe_path:
+                _launch_native(safe_path)
             else:
-                from tools.system_tools import _launch_native, _resolve_open_target
-
-                _launch_native(_resolve_open_target(ruta))
-            return {"ok": True, "opened": ruta}
-        # Fuera de Windows: solo si hay un escritorio de verdad detrás.
-        if (
-            not shutil.which("xdg-open")
-            or not os.environ.get("DISPLAY")
-            and not os.environ.get("WAYLAND_DISPLAY")
-        ):
-            return {
-                "ok": False,
-                "sin_escritorio": True,
-                "error": "En un NAS no hay escritorio donde abrirlo.",
-                "descargar": ruta,
-            }
-        subprocess.Popen(
-            ["xdg-open", ruta], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
-        )
+                target = _resolve_open_target(ruta)
+                if not target or target == ruta:
+                    return {"ok": False, "error": "ruta fuera de ubicaciones permitidas"}
+                _launch_native(target)
+        else:
+            if (
+                not shutil.which("xdg-open")
+                or not os.environ.get("DISPLAY")
+                and not os.environ.get("WAYLAND_DISPLAY")
+            ):
+                return {
+                    "ok": False,
+                    "sin_escritorio": True,
+                    "error": "En un NAS no hay escritorio donde abrirlo.",
+                    "descargar": ruta,
+                }
+            ruta = resolve_user_path(ruta, must_exist=True)
+            if not ruta:
+                return {"ok": False, "error": "ruta fuera de la carpeta de usuario"}
+            subprocess.Popen(["xdg-open", ruta],
+                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         return {"ok": True, "opened": ruta}
     except Exception as e:
         return {

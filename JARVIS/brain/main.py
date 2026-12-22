@@ -4490,7 +4490,12 @@ async def ui_static(ruta: str):
         ) and os.path.isfile(desde_vendor):
             return FileResponse(desde_vendor)
     # Nada fuera de la carpeta: evita el ../../ clasico.
-    if not destino.startswith(base + os.sep) and destino != base:
+    try:
+        dentro = (os.path.normcase(os.path.commonpath((base, destino)))
+                  == os.path.normcase(base))
+    except ValueError:
+        dentro = False
+    if not dentro:
         raise HTTPException(status_code=403, detail="fuera de la interfaz")
     if not os.path.isfile(destino):
         raise HTTPException(status_code=404, detail="no encontrado")
