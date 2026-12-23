@@ -4,22 +4,48 @@ Detección de contexto por proceso/ventana activa + análisis de pantalla
 (continuo). Puede actuar con libertad (silenciar notificaciones en reunión,
 pausar música en gaming), pero lo "sensible" siempre pasa por el doble canal.
 """
-import ctypes
+
 import logging
-import threading
+import os
 import time
-from typing import Callable, Optional
+from collections.abc import Callable
 
 from config import Config
 
 log = logging.getLogger("proactive")
 
-user32 = ctypes.windll.user32
+# ctypes.windll SOLO existe en Windows. En Linux (Docker, NAS, Linux de
+# escritorio) el import de este modulo reventaba con
+#     AttributeError: module 'ctypes' has no attribute 'windll'
+# y como _init_services() importa proactive en el arranque, el contenedor entero
+# se caia con codigo 3 y no llegaba ni a servir /health.
+#
+# user32 queda a None fuera de Windows y todas las ventanas se preguntan por
+# el antes de usarlo. Un NAS no tiene gestion de ventanas: no hay nada que
+# mirar, y el motor simplemente no detecta contexto, que es lo correcto.
+_ES_WINDOWS = os.name == "nt"
+
+if _ES_WINDOWS:
+    import ctypes
+
+    user32 = ctypes.windll.user32
+else:
+    user32 = None
 
 CONTEXTS = {"coding", "gaming", "meeting", "writing", "browsing", "media", "idle"}
 
 MEETING_APPS = ("zoom", "meet", "teams", "webex", "meeting", "slack")
-CODING_APPS = ("vscode", "code", "visual studio", "pycharm", "intellij", "sublime", "cursor", "windsurf", "notepad")
+CODING_APPS = (
+    "vscode",
+    "code",
+    "visual studio",
+    "pycharm",
+    "intellij",
+    "sublime",
+    "cursor",
+    "windsurf",
+    "notepad",
+)
 GAMING_HINTS = ("steam", "galaxy", "epicgames", "geforce", ".exe")
 MEDIA_APPS = ("spotify", "vlc", "mpv", "foobar", "youtube")
 
@@ -49,6 +75,7 @@ class ActiveWindowInfo:
     def _looks_like_game(self) -> bool:
         try:
             import psutil
+
             pid = _foreground_pid()
             if not pid:
                 return False
@@ -59,7 +86,7 @@ class ActiveWindowInfo:
             return False
 
 
-def _foreground_pid() -> Optional[int]:
+def _foreground_pid() -> int | None:
     try:
         hwnd = user32.GetForegroundWindow()
         if not hwnd:
@@ -85,16 +112,22 @@ def foreground_window_info() -> ActiveWindowInfo:
     if pid:
         try:
             import psutil
+
             info.proc_name = psutil.Process(pid).name() or ""
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "proactive.py.modulo")
     return info
 
 
 class ProactiveEngine:
-    def __init__(self, emit: Callable[[dict], None],
-                 run_tool: Callable[[str, dict], dict],
-                 get_context_callback: Optional[Callable[[], str]] = None):
+    def __init__(
+        self,
+        emit: Callable[[dict], None],
+        run_tool: Callable[[str, dict], dict],
+        get_context_callback: Callable[[], str] | None = None,
+    ):
         """emit → a la app. run_tool(tool, params) → pasa por el Tool Manager
         (y por el Risk Engine). get_context_callback() → descripción de pantalla."""
         self.emit = emit
@@ -103,9 +136,9 @@ class ProactiveEngine:
         self._enabled = True
         self._last_context = "idle"
         self._last_notify = 0.0
-        self._screen_b64: Optional[str] = None
+        self._screen_b64: str | None = None
 
-    def set_screen_capture(self, b64: Optional[str]) -> None:
+    def set_screen_capture(self, b64: str | None) -> None:
         self._screen_b64 = b64
 
     def current_context(self) -> str:
@@ -117,8 +150,10 @@ class ProactiveEngine:
                 desc = self.get_context_callback()
                 if desc and "depur" in desc.lower() or desc and "error" in desc.lower():
                     ctx = "coding_debug"
-            except Exception:
-                pass
+            except Exception as _exc:
+                from errores import silenciado
+
+                silenciado(_exc, "proactive.py.modulo")
         self._last_context = ctx
         return ctx
 
@@ -131,8 +166,13 @@ class ProactiveEngine:
         # Reunión: bajar notificaciones (acción medium → pasa por risk: no sensible)
         if ctx == "meeting" and (now - self._last_notify > 120):
             self._last_notify = now
-            self.emit({"type": "proactive_notice", "context": ctx,
-                       "message": "Estás en una reunión. Silencio las notificaciones."})
+            self.emit(
+                {
+                    "type": "proactive_notice",
+                    "context": ctx,
+                    "message": "Estás en una reunión. Silencio las notificaciones.",
+                }
+            )
             try:
                 self.run_tool("mute_notifications", {})
             except Exception as e:
@@ -141,16 +181,31 @@ class ProactiveEngine:
         if ctx == "gaming":
             try:
                 import subprocess
-                r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Spotify.exe"],
-                                   capture_output=True, text=True, timeout=10,
-                                   creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
-                if "Spotify.exe" in r.stdout and (now - self._last_notify > 90):
+
+                r = subprocess.run(
+                    ["tasklist", "/FI", "IMAGENAME eq Spotify.exe"],
+                    capture_output=True,
+                    text=True,
+                    timeout=10,
+                    encoding="utf-8",
+                    errors="replace",
+                    creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+                    check=False,
+                )
+                if "Spotify.exe" in (r.stdout or "") and (now - self._last_notify > 90):
                     self._last_notify = now
-                    self.emit({"type": "proactive_notice", "context": ctx,
-                               "message": "Detecto gaming: pauso la música."})
+                    self.emit(
+                        {
+                            "type": "proactive_notice",
+                            "context": ctx,
+                            "message": "Detecto gaming: pauso la música.",
+                        }
+                    )
                     self.run_tool("spotify_pause", {})
-            except Exception:
-                pass
+            except Exception as _exc:
+                from errores import silenciado
+
+                silenciado(_exc, "proactive.py.modulo")
 
     def pause_screen_analysis(self) -> None:
         """'Jarvis, deja de ver mi pantalla' → apaga el modo continuo al instante."""

@@ -33,9 +33,11 @@
 
   <div class="hud hud-controls">
     <div id="cameraPanel" class="camera-panel">
-      <video id="camVideo" muted playsinline class="camera-video"></video>
-      <canvas id="camOverlay" width="320" height="240" class="camera-overlay"></canvas>
-      <div id="cameraStatus" class="camera-status">Apagada</div>
+      <div class="camera-frame">
+        <video id="camVideo" muted playsinline class="camera-video"></video>
+        <canvas id="camOverlay" width="320" height="240" class="camera-overlay"></canvas>
+      </div>
+      <div id="cameraStatus" class="camera-status" role="status">Cámara apagada.</div>
       <div id="handHint" class="hud-hint"></div>
     </div>
 
@@ -43,10 +45,12 @@
 
     <div id="hudError" class="hud-error"></div>
 
-    <div id="micTranscript" class="mic-transcript" title="Lo que oigo y recibe JARVIS">Micrófono activo</div>
+    <div id="micTranscript" class="mic-transcript" title="Estado del micrófono">Di «Jarvis»</div>
     <div class="hud-row">
       <button id="micBtn" type="button" class="hud-btn" aria-pressed="true">MIC ON</button>
       <button id="gesturesBtn" type="button" class="hud-btn" aria-pressed="false">GESTURES OFF</button>
+      <button id="desktopHandBtn" type="button" class="hud-btn" aria-pressed="false" hidden
+        title="Mueve la mano abierta y cierra el puño para hacer clic en Windows. Ctrl+Alt+Mayús+G para parar.">GESTOS EN WINDOWS</button>
     </div>
     <div class="hud-row">
       <button id="zoomInBtn" type="button" class="hud-btn" aria-label="Zoom in">+</button>

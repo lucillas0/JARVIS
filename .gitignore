@@ -6,6 +6,10 @@ build/
 dist-installer/
 dist-temp*/
 
+# Salida del analizador de hardening: se regenera con
+# `python brain/hardening_audit.py`, no tiene que ir al repo.
+JARVIS/brain/.auditoria/
+
 # Las ruedas de Python se descargan al compilar (ver build.yml). Son cientos
 # de MB y son distintas para cada plataforma, asi que no van en el repo.
 *.whl
@@ -21,8 +25,44 @@ dist-temp*/
 __pycache__/
 *.pyc
 
+# Una copia de seguridad del .env. El patron de arriba es `.env` EXACTO, asi
+# que `.env.bak` se colaba. Y un .env en el repo es un .env con claves.
+*.env.bak
+*.env.local
+*.env.*.bak
+
 node_modules/
+
+# El numero de WhatsApp del propietario. Es un dato personal y no va al repo:
+# el puente lo lee de owner.json, que se crea la primera vez en el equipo.
+# Si alguna vez llego a subirse, eso ya no se puede borrar del historico.
+JARVIS/wa-bridge/owner.json
+
+# El token con el que se abre el WebSocket al cerebro (ver brain/auth.py).
+# NUNCA al repo: es la credencial que cierra el puerto a las demas paginas.
+**/jarvis.token
+
+# Bases de datos y cachés que crea el cerebro al arrancar. La de datos real
+# va fuera de la instalación, pero en desarrollo cae aquí y no debe subirse.
+**/db/*.json
+**/db/*.db
+**/db/qdrant/
+**/db/*.sqlite
+**/db/*.sqlite3
+**/db/*.db-wal
+**/db/*.db-shm
 
 # Carpetas de trabajo local, no forman parte del proyecto
 _respaldo-ficheros-buenos/
 _herramientas/
+.freebuff/
+
+# El codigo fuente de Mem0 que se usa para compilar su servidor.
+#
+# Son 13,8 MB y 185 ficheros de un proyecto ajeno (github.com/mem0ai/mem0).
+# Subirlos al repo duplicaria ese codigo, lo haria divergir del original y
+# haria mas lento cada clonado. Se baja de su sitio con
+#     bash docker/mem0/bajar-mem0.sh
+# y el Dockerfile lo necesita antes de construir. El .env.example y el
+# MEMORIA.md cuentan el resto.
+JARVIS/docker/mem0/mem0-server/

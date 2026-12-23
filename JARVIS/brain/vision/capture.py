@@ -9,18 +9,19 @@
 - Privacidad NO negociable: las capturas solo viven en memoria, nunca en disco
   ni en el historial.
 """
+
 import base64
 import ctypes
 import io
 import logging
 import threading
 import time
-from typing import Optional
+from collections.abc import Callable
 
 log = logging.getLogger("vision")
 
 _capture_handlers = ["mss", "pil"]
-_last_capture_b64: Optional[str] = None
+_last_capture_b64: str | None = None
 _capture_lock = threading.Lock()
 _handler_cooldown: dict[str, float] = {}
 
@@ -34,37 +35,62 @@ def _handler_ok(name: str) -> bool:
 def _handler_fail(name: str, cooldown: int = 60) -> None:
     _handler_cooldown[name] = time.time() + cooldown
 
+
+# Un aviso por capturador y por vida del proceso, no uno cada 60 s.
+#
+# El analisis de pantalla va por defecto en "continuous", asi que _grab_png_bytes()
+# se llama cada pocos segundos indefinidamente. Con mss ausente (que es lo normal
+# en el modo LITE y en un NAS) el aviso salia cada minuto eternamente: el
+# registro crecia sin parar con la misma linea y tapaba los avisos que si
+# importan. Ahora se dice una vez, y el segundo intento ya solo actualiza el
+# enfriamiento sin volver a quejarse.
+_avisados: set = set()
+
+
+def _avisa_una_vez(name: str, exc: Exception) -> None:
+    if name in _avisados:
+        return
+    _avisados.add(name)
+    log.warning("%s falló y no lo volveré a repetir aquí: %s", name, exc)
+    log.info("  · Es una función opcional. Parala captura de pantalla si molesta.")
+    log.info("  · Para activarla:  python instalar.py --reparar  (instala mss)")
+
+
 _JPEG_Q = 65
 _MAX_W = 1280
 
 
-def _grab_png_bytes() -> Optional[bytes]:
+def _grab_png_bytes() -> bytes | None:
     # 1) mss (preferido, rápido)
     if "mss" in _capture_handlers and _handler_ok("mss"):
         try:
             import mss
+
             with mss.mss() as sct:
                 shot = sct.grab(sct.monitors[1])  # pantalla principal
             from PIL import Image
+
             img = Image.frombytes("RGB", shot.size, shot.rgb)
             return _jpeg_bytes(img)
         except Exception as e:
-            log.warning("mss falló: %s", e)
+            _avisa_una_vez("mss", e)
             _handler_fail("mss")
     # 2) PIL.ImageGrab
     if "pil" in _capture_handlers and _handler_ok("pil"):
         try:
             from PIL import ImageGrab
+
             img = ImageGrab.grab(all_screens=False)
             return _jpeg_bytes(img)
         except Exception as e:
-            log.warning("PIL ImageGrab falló: %s", e)
+            _avisa_una_vez("pil ImageGrab", e)
             _handler_fail("pil")
     return None
 
 
 def _jpeg_bytes(img) -> bytes:
     from PIL import Image
+
     if img.mode in ("RGBA", "LA", "PA"):
         bg = Image.new("RGB", img.size, (0, 0, 0))
         bg.paste(img, mask=img.split()[-1])
@@ -79,7 +105,7 @@ def _jpeg_bytes(img) -> bytes:
     return buf.getvalue()
 
 
-def capture_recent(force: bool = False) -> Optional[str]:
+def capture_recent(force: bool = False) -> str | None:
     """Devuelve (o fuerza) la captura como base64 JPEG en memoria."""
     global _last_capture_b64
     with _capture_lock:
@@ -94,6 +120,7 @@ def is_mostly_black(b64: str, threshold: float = 8.0) -> bool:
     """¿Imagen casi negra? (juego en exclusiva / ventana sin pintar)."""
     try:
         from PIL import Image, ImageStat
+
         img = Image.open(io.BytesIO(base64.b64decode(b64))).convert("L")
         img.thumbnail((160, 160))
         return ImageStat.Stat(img).mean[0] < threshold
@@ -124,8 +151,10 @@ def find_window(fragment: str):
             title = buf.value or ""
             if frag in title.lower():
                 found.append((hwnd, title))
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "vision/capture.py.modulo")
         return True
 
     try:
@@ -150,7 +179,7 @@ def foreground_window():
         return None, ""
 
 
-def capture_window(fragment: str = "") -> tuple[Optional[str], str]:
+def capture_window(fragment: str = "") -> tuple[str | None, str]:
     """Captura una ventana concreta (aunque esté en segundo plano) con
     PrintWindow. Sin fragmento = la ventana al frente.
     Devuelve (b64|None, título|motivo)."""
@@ -166,6 +195,7 @@ def capture_window(fragment: str = "") -> tuple[Optional[str], str]:
         user32 = ctypes.windll.user32
         gdi32 = ctypes.windll.gdi32
         from PIL import Image
+
         rect = (ctypes.c_long * 4)()
         if not user32.GetWindowRect(hwnd, rect):
             return None, f"No pude medir '{title}'."
@@ -181,16 +211,25 @@ def capture_window(fragment: str = "") -> tuple[Optional[str], str]:
             ok = user32.PrintWindow(hwnd, hdc_mem, 0x2)
             if not ok:
                 return None, f"No pude pintar '{title}'."
-            bmpinfo = {"width": w, "height": h}
+            _bmpinfo = {"width": w, "height": h}
             buf_len = w * h * 4
             buf = (ctypes.c_ubyte * buf_len)()
+
             class _BIH(ctypes.Structure):
-                _fields_ = [("biSize", ctypes.c_ulong), ("biWidth", ctypes.c_long),
-                            ("biHeight", ctypes.c_long), ("biPlanes", ctypes.c_ushort),
-                            ("biBitCount", ctypes.c_ushort), ("biCompression", ctypes.c_ulong),
-                            ("biSizeImage", ctypes.c_ulong), ("biXPelsPerMeter", ctypes.c_long),
-                            ("biYPelsPerMeter", ctypes.c_long), ("biClrUsed", ctypes.c_ulong),
-                            ("biClrImportant", ctypes.c_ulong)]
+                _fields_ = [
+                    ("biSize", ctypes.c_ulong),
+                    ("biWidth", ctypes.c_long),
+                    ("biHeight", ctypes.c_long),
+                    ("biPlanes", ctypes.c_ushort),
+                    ("biBitCount", ctypes.c_ushort),
+                    ("biCompression", ctypes.c_ulong),
+                    ("biSizeImage", ctypes.c_ulong),
+                    ("biXPelsPerMeter", ctypes.c_long),
+                    ("biYPelsPerMeter", ctypes.c_long),
+                    ("biClrUsed", ctypes.c_ulong),
+                    ("biClrImportant", ctypes.c_ulong),
+                ]
+
             bih = _BIH(ctypes.sizeof(_BIH), w, -h, 1, 32, 0, buf_len, 0, 0, 0, 0)
             if gdi32.GetDIBits(hdc_mem, hbmp, 0, h, buf, ctypes.byref(bih), 0) == 0:
                 return None, f"No pude leer '{title}'."
@@ -218,15 +257,17 @@ def clear_capture() -> None:
 class ScreenWatcher:
     """Modo continuo: captura cada N segundos en memoria y avisa al callback."""
 
-    def __init__(self, interval: int = 5, on_capture: Optional[callable] = None):
+    def __init__(self, interval: int = 5, on_capture: Callable | None = None):
         self.interval = interval
         self.on_capture = on_capture
         self._enabled = True
-        self._thread: Optional[threading.Thread] = None
+        self._thread: threading.Thread | None = None
 
     def start(self):
         self._enabled = True
-        self._thread = threading.Thread(target=self._run, daemon=True, name="screen-watch")
+        self._thread = threading.Thread(
+            target=self._run, daemon=True, name="screen-watch"
+        )
         self._thread.start()
 
     def stop(self):

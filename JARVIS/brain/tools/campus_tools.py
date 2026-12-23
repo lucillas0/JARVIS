@@ -1,4 +1,5 @@
 """Campus AVIESAU (Moodle del ciclo): entregas y notas."""
+
 import logging
 import time
 
@@ -7,6 +8,7 @@ log = logging.getLogger("tools.campus")
 
 def campus_deadlines_handler(params: dict) -> dict:
     from integrations import campus
+
     if not campus.login():
         raise RuntimeError("No pude entrar al campus (¿credenciales?).")
     items = campus.upcoming_deadlines(limit=8)
@@ -15,6 +17,7 @@ def campus_deadlines_handler(params: dict) -> dict:
 
 def campus_grades_handler(params: dict) -> dict:
     from integrations import campus
+
     if not campus.login():
         raise RuntimeError("No pude entrar al campus (¿credenciales?).")
     items = campus.grades_overview(limit=12)
@@ -24,6 +27,7 @@ def campus_grades_handler(params: dict) -> dict:
 def _campus_base() -> str:
     try:
         from config import Config
+
         return (Config.CAMPUS_URL or "https://av.ciclosallerulloa.gal").rstrip("/")
     except Exception:
         return "https://av.ciclosallerulloa.gal"
@@ -32,7 +36,11 @@ def _campus_base() -> str:
 def _campus_creds():
     try:
         from config import Config
-        u, p = (Config.CAMPUS_USER or "").strip(), (Config.CAMPUS_PASSWORD or "").strip()
+
+        u, p = (
+            (Config.CAMPUS_USER or "").strip(),
+            (Config.CAMPUS_PASSWORD or "").strip(),
+        )
     except Exception:
         u, p = "", ""
     if not u or not p:
@@ -50,22 +58,24 @@ def campus_open_handler(params: dict) -> dict:
     quiere es ver la página. El login se procura aparte, en segundo plano.
     """
     import webbrowser
+
     base = _campus_base()
     solo_abrir = not params.get("login", True)
-    url = (base + "/my/courses.php" if solo_abrir
-           else base + "/login/index.php")
+    url = base + "/my/courses.php" if solo_abrir else base + "/login/index.php"
     try:
         webbrowser.open(url, new=2)
     except Exception as e:
         raise RuntimeError(f"No pude abrir el navegador: {e}")
     if solo_abrir:
-        return {"url": url, "logged_in": False,
-                "note": "Entro en su sesión."}
+        return {"url": url, "logged_in": False, "note": "Entro en su sesión."}
     try:
         from pywinauto import Desktop
     except Exception:
-        return {"url": url, "logged_in": False,
-                "note": "Abierto; mete el login a mano (sin UI automation aquí)."}
+        return {
+            "url": url,
+            "logged_in": False,
+            "note": "Abierto; mete el login a mano (sin UI automation aquí).",
+        }
     wins = []
     try:
         for w in Desktop(backend="uia").windows():
@@ -73,10 +83,16 @@ def campus_open_handler(params: dict) -> dict:
                 t = w.window_text() or ""
                 if "aviesau" in t.lower() or "entrar al sitio" in t.lower():
                     wins.append(w)
-            except Exception:
-                pass
+            except Exception as _exc:
+                from errores import silenciado
+
+                silenciado(_exc, "tools/campus_tools.py.modulo")
     except Exception as e:
-        return {"url": url, "logged_in": False, "note": f"Abierto; no veo la ventana: {e}"}
+        return {
+            "url": url,
+            "logged_in": False,
+            "note": f"Abierto; no veo la ventana: {e}",
+        }
     if not wins:
         try:
             webbrowser.open(url, new=2)
@@ -89,18 +105,29 @@ def campus_open_handler(params: dict) -> dict:
                     t = w.window_text() or ""
                     if "aviesau" in t.lower() or "entrar al sitio" in t.lower():
                         wins.append(w)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    from errores import silenciado
+
+                    silenciado(_exc, "tools/campus_tools.py.modulo")
         except Exception as e:
-            return {"url": url, "logged_in": False, "note": f"Abierto; no veo la ventana: {e}"}
+            return {
+                "url": url,
+                "logged_in": False,
+                "note": f"Abierto; no veo la ventana: {e}",
+            }
     if not wins:
-        return {"url": url, "logged_in": False,
-                "note": "Abierto pero sin ventana a la vista; termina el login a mano."}
+        return {
+            "url": url,
+            "logged_in": False,
+            "note": "Abierto pero sin ventana a la vista; termina el login a mano.",
+        }
     w = wins[0]
     try:
         w.set_focus()
-    except Exception:
-        pass
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "tools/campus_tools.py.modulo")
     time.sleep(1)
     # Navegación determinista en la pestaña ACTIVA (nada de pestañas viejas
     # con tokens caducados): omnibox → URL → Enter → esperar login o dentro.
@@ -111,13 +138,16 @@ def campus_open_handler(params: dict) -> dict:
             try:
                 if "view_" in str(getattr(e.element_info, "automation_id", "")):
                     return e
-            except Exception:
-                pass
+            except Exception as _exc:
+                from errores import silenciado
+
+                silenciado(_exc, "tools/campus_tools.py.modulo")
         best, best_top = None, None  # 2º el Edit más alto (siempre arriba)
         for e in edits:
             try:
                 top = e.rectangle().top
-            except Exception:
+            except Exception as _exc:
+                silenciado(_exc, "tools/campus_tools.py._find_omni")
                 continue
             if best_top is None or top < best_top:
                 best, best_top = e, top
@@ -130,6 +160,7 @@ def campus_open_handler(params: dict) -> dict:
     omni = _find_omni(edits0)
     if omni is None:
         import webbrowser
+
         try:
             webbrowser.open(url, new=2)
         except Exception as e:
@@ -148,8 +179,11 @@ def campus_open_handler(params: dict) -> dict:
                 omni = e
                 break
     if omni is None:
-        return {"url": url, "logged_in": False,
-                "note": "Abierto pero sin barra de direcciones; termina a mano."}
+        return {
+            "url": url,
+            "logged_in": False,
+            "note": "Abierto pero sin barra de direcciones; termina a mano.",
+        }
     try:
         omni.set_focus()
         time.sleep(0.4)
@@ -162,11 +196,17 @@ def campus_open_handler(params: dict) -> dict:
         time.sleep(2)
         try:
             title = (w.window_text() or "").lower()
-        except Exception:
+        except Exception as _exc:
+            silenciado(_exc, "tools/campus_tools.py.campus_open_handler")
             continue
-        if title and not any(k in title for k in ("entrar", "login", "log in", "sign in")):
-            return {"url": url, "logged_in": True,
-                    "note": "Ya estaba dentro (sesión guardada)."}
+        if title and not any(
+            k in title for k in ("entrar", "login", "log in", "sign in")
+        ):
+            return {
+                "url": url,
+                "logged_in": True,
+                "note": "Ya estaba dentro (sesión guardada).",
+            }
         if "entrar" in title or "login" in title:
             break
     time.sleep(2)
@@ -179,11 +219,19 @@ def campus_open_handler(params: dict) -> dict:
             title = (w.window_text() or "").lower()
         except Exception:
             title = ""
-        if title and not any(k in title for k in ("entrar", "login", "log in", "sign in")):
-            return {"url": url, "logged_in": True,
-                    "note": "Ya estaba dentro (sesión guardada)."}
-        return {"url": url, "logged_in": False,
-                "note": "Veo la página pero no el formulario (¿ya dentro?)."}
+        if title and not any(
+            k in title for k in ("entrar", "login", "log in", "sign in")
+        ):
+            return {
+                "url": url,
+                "logged_in": True,
+                "note": "Ya estaba dentro (sesión guardada).",
+            }
+        return {
+            "url": url,
+            "logged_in": False,
+            "note": "Veo la página pero no el formulario (¿ya dentro?).",
+        }
     user, pw = _campus_creds()
 
     def _by_autoid(edits, *ids):
@@ -191,8 +239,10 @@ def campus_open_handler(params: dict) -> dict:
             try:
                 if getattr(e.element_info, "automation_id", "") in ids:
                     return e
-            except Exception:
-                pass
+            except Exception as _exc:
+                from errores import silenciado
+
+                silenciado(_exc, "tools/campus_tools.py.modulo")
         return None
 
     def _paste_into(edit, text):
@@ -202,13 +252,18 @@ def campus_open_handler(params: dict) -> dict:
             edit.set_edit_text(text)
             time.sleep(0.5)
             return
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "tools/campus_tools.py.modulo")
         from tools.system_tools import _clipboard_set
+
         try:
             edit.set_focus()
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "tools/campus_tools.py.modulo")
         time.sleep(0.4)
         _clipboard_set(text)
         time.sleep(0.2)
@@ -240,8 +295,9 @@ def campus_open_handler(params: dict) -> dict:
     try:
         # 1º por automation-id (infalible): username/password.
         user_edit = _by_autoid(edits, "username", "user", "login_username")
-        pw_edit = _by_autoid(edits, "password", "pass", "passwd",
-                             "login_password", "current-password")
+        pw_edit = _by_autoid(
+            edits, "password", "pass", "passwd", "login_password", "current-password"
+        )
         if user_edit is None or pw_edit is None:
             # Sin la omnibox (por identidad, no por su contenido).
             omni_el = _find_omni(edits)
@@ -272,8 +328,10 @@ def campus_open_handler(params: dict) -> dict:
         try:
             pw_edit.type_keys("{ENTER}")
             submitted = True
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "tools/campus_tools.py.modulo")
         if not submitted:
             # Clic en el botón Acceder/Entrar (lista completa, no solo chrome).
             try:
@@ -283,7 +341,8 @@ def campus_open_handler(params: dict) -> dict:
             for b in btns:
                 try:
                     nm = (b.window_text() or "").lower()
-                except Exception:
+                except Exception as _exc:
+                    silenciado(_exc, "tools/campus_tools.py.campus_open_handler")
                     continue
                 if any(k in nm for k in ("acced", "entr", "log in", "iniciar sesi")):
                     try:
@@ -301,23 +360,29 @@ def campus_open_handler(params: dict) -> dict:
         time.sleep(2)
         try:
             title = w.window_text() or ""
-            if title and not any(k in title.lower() for k in ("entrar", "login", "log in", "sign in")):
+            if title and not any(
+                k in title.lower() for k in ("entrar", "login", "log in", "sign in")
+            ):
                 logged = True
                 break
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "tools/campus_tools.py.modulo")
     return {"url": url, "logged_in": logged}
 
 
 def campus_courses_handler(params: dict) -> dict:
     """Índice completo de "Mis cursos" (tareas, notas, avisos, secciones)."""
     from integrations import campus_index as ix
+
     return ix.resumen()
 
 
 def campus_search_handler(params: dict) -> dict:
     """Busca una palabra en todo el campus: cursos, tareas, notas, avisos."""
     from integrations import campus_index as ix
+
     q = (params.get("query") or params.get("q") or "").strip()
     if not q:
         return {"error": "Falta la palabra a buscar."}
@@ -327,6 +392,7 @@ def campus_search_handler(params: dict) -> dict:
 def campus_course_handler(params: dict) -> dict:
     """Todo lo indexado de un curso concreto."""
     from integrations import campus_index as ix
+
     nombre = (params.get("course") or params.get("nombre") or "").strip()
     if not nombre:
         return {"error": "Falta el nombre del curso."}
@@ -336,6 +402,7 @@ def campus_course_handler(params: dict) -> dict:
 def campus_refresh_handler(params: dict) -> dict:
     """Vuelve a leer el Moodle (tareas nuevas, notas nuevas)."""
     from integrations import campus_index as ix
+
     ix.construir(forzar=True)
     return {"ok": True, "detalle": ix.resumen()}
 
@@ -343,87 +410,117 @@ def campus_refresh_handler(params: dict) -> dict:
 def campus_notas_handler(params: dict) -> dict:
     """Los apuntes de un tema: lee el contenido de los cursos y devuelve el pasaje."""
     from integrations import campus_apuntes as ap
-    q = (params.get("topic") or params.get("query") or params.get("tema")
-         or "").strip()
+
+    q = (params.get("topic") or params.get("query") or params.get("tema") or "").strip()
     if not q:
         e = ap.estado()
         return {"error": "Falta el tema.", "indexado": e}
     hallados = ap.buscar(q, limite=6)
-    return {"tema": q, "encontrado": len(hallados),
-            "resultados": [{"curso": h["curso"], "actividad": h["actividad"],
-                            "url": h["url"], "texto": h["pasaje"]}
-                           for h in hallados]}
+    return {
+        "tema": q,
+        "encontrado": len(hallados),
+        "resultados": [
+            {
+                "curso": h["curso"],
+                "actividad": h["actividad"],
+                "url": h["url"],
+                "texto": h["pasaje"],
+            }
+            for h in hallados
+        ],
+    }
 
 
 def campus_indexar_handler(params: dict) -> dict:
     """Vuelve a leer los apuntes de los cursos (hay tareas nuevas)."""
     from integrations import campus_apuntes as ap
+
     ap.construir(forzar=True)
     return {"ok": True, "estado": ap.estado()}
 
 
 CAMPUS_TOOLS = [
-    {"name": "campus_deadlines",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {},
-     "description": "Próximas entregas y vencimientos del campus AVIESAU (tareas con fecha).",
-     "label": "Mirando entregas del campus",
-     "handler": campus_deadlines_handler},
-    {"name": "campus_grades",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {},
-     "description": "Notas por asignatura del campus AVIESAU.",
-     "label": "Mirando notas del campus",
-     "handler": campus_grades_handler},
-    {"name": "campus_open",
-     "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {},
-     "description": "Abre o desbloquea la página del ciclo (campus AVIESAU) en el navegador y mete el login (usuario y contraseña ya configurados).",
-     "label": "Abriendo el campus",
-     "handler": campus_open_handler},
-    {"name": "campus_courses",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {},
-     "description": "Lista sus cursos del Moodle con sus actividades, notas y avisos. Úsala para saber qué materias tiene y qué hay en cada una.",
-     "label": "Abriendo el índice de cursos",
-     "handler": campus_courses_handler},
-    {"name": "campus_search",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"query": "str: palabra o frase a buscar en el campus"},
-     "description": "Busca una palabra en todo el campus: cursos, actividades, notas y avisos. Útil para encontrar una tarea concreta.",
-     "label": "Buscando en el campus",
-     "handler": campus_search_handler},
-    {"name": "campus_course",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"course": "str: nombre (o parte) del curso"},
-     "description": "Todo lo indexado de un curso: secciones, actividades, notas y avisos.",
-     "label": "Leyendo un curso",
-     "handler": campus_course_handler},
-    {"name": "campus_refresh",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {},
-     "description": "Vuelve a leer el Moodle para recoger tareas o notas nuevas. Úsala si el señor acaba de subir algo.",
-     "label": "Actualizando el campus",
-     "handler": campus_refresh_handler},
-    {"name": "campus_notas",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"topic": "str: el tema que se busca, p.ej. 'configuracion dhcp'"},
-     "description": "Busca en el contenido de los apuntes de sus cursos y devuelve el pasaje literal, con su curso y su dirección. Úsala cuando pregunte por un tema concreto de una asignatura.",
-     "label": "Buscando en los apuntes",
-     "handler": campus_notas_handler},
-    {"name": "campus_indexar",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {},
-     "description": "Vuelve a leer el contenido de los cursos para tener al día los apuntes. Úsala si el señor acaba de subir material nuevo.",
-     "label": "Leyendo los apuntes",
-     "handler": campus_indexar_handler},
+    {
+        "name": "campus_deadlines",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Próximas entregas y vencimientos del campus AVIESAU (tareas con fecha).",
+        "label": "Mirando entregas del campus",
+        "handler": campus_deadlines_handler,
+    },
+    {
+        "name": "campus_grades",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Notas por asignatura del campus AVIESAU.",
+        "label": "Mirando notas del campus",
+        "handler": campus_grades_handler,
+    },
+    {
+        "name": "campus_open",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Abre o desbloquea la página del ciclo (campus AVIESAU) en el navegador y mete el login (usuario y contraseña ya configurados).",
+        "label": "Abriendo el campus",
+        "handler": campus_open_handler,
+    },
+    {
+        "name": "campus_courses",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Lista sus cursos del Moodle con sus actividades, notas y avisos. Úsala para saber qué materias tiene y qué hay en cada una.",
+        "label": "Abriendo el índice de cursos",
+        "handler": campus_courses_handler,
+    },
+    {
+        "name": "campus_search",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"query": "str: palabra o frase a buscar en el campus"},
+        "description": "Busca una palabra en todo el campus: cursos, actividades, notas y avisos. Útil para encontrar una tarea concreta.",
+        "label": "Buscando en el campus",
+        "handler": campus_search_handler,
+    },
+    {
+        "name": "campus_course",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"course": "str: nombre (o parte) del curso"},
+        "description": "Todo lo indexado de un curso: secciones, actividades, notas y avisos.",
+        "label": "Leyendo un curso",
+        "handler": campus_course_handler,
+    },
+    {
+        "name": "campus_refresh",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Vuelve a leer el Moodle para recoger tareas o notas nuevas. Úsala si el señor acaba de subir algo.",
+        "label": "Actualizando el campus",
+        "handler": campus_refresh_handler,
+    },
+    {
+        "name": "campus_notas",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {
+            "topic": "str: el tema que se busca, p.ej. 'configuracion dhcp'"
+        },
+        "description": "Busca en el contenido de los apuntes de sus cursos y devuelve el pasaje literal, con su curso y su dirección. Úsala cuando pregunte por un tema concreto de una asignatura.",
+        "label": "Buscando en los apuntes",
+        "handler": campus_notas_handler,
+    },
+    {
+        "name": "campus_indexar",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Vuelve a leer el contenido de los cursos para tener al día los apuntes. Úsala si el señor acaba de subir material nuevo.",
+        "label": "Leyendo los apuntes",
+        "handler": campus_indexar_handler,
+    },
 ]

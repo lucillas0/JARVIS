@@ -6,7 +6,7 @@
 import { h, svg, clear, dot } from "./dom.js";
 import { ICONS } from "./icons.js";
 import { State } from "../core/state.js";
-import { Bridge } from "../core/bridge.js";
+import { Bridge, esAgente } from "../core/bridge.js";
 import { isComingSoon, pillDefinition } from "../core/pills.js";
 import { refreshHookPills } from "../island/integrations.js";
 import { readActivity, readPulse, readStats } from "../core/github.js";
@@ -65,6 +65,8 @@ export function idleStatus(id, info, chatModel) {
     const def = pillDefinition(id);
     const ok = (label) => ({ label, color: "#22C55E" });
     const missing = (label) => ({ label, color: "#F4505E" });
+    if (esAgente(id))
+        return ok("Listo para hablar");
     // Pills driven by hooks never have a key: they are connected once the hooks
     // are in place (Mac #183). A session replaces this card; nothing is loading.
     if (def?.connect.kind === "hooks")
@@ -80,18 +82,20 @@ export function idleStatus(id, info, chatModel) {
     }
     return configured ? ok(t("Connected · loading…")) : missing(t("Key not configured"));
 }
-function idleCard(task, openSettings) {
+function idleCard(task, openSettings, talk) {
     const info = State.integrations[task.id];
     const configured = info?.configured ?? false;
     const def = pillDefinition(task.id);
     const status = idleStatus(task.id, info, State.settings.model);
     const actions = h("div", { class: "int-actions" });
-    if (task.id === "integration_claude") {
+    if (esAgente(task.id)) {
+        if (!info?.error)
+            actions.append(h("button", { class: "link-btn", style: `color:${task.color}`, text: "Hablar", onclick: talk }));
         actions.append(h("button", {
             class: "link-btn",
             style: `color:${task.color}b3`,
-            text: t("Open Visual Studio Code"),
-            onclick: () => void Bridge.openInVSCode(task.sessionCwd ?? null),
+            text: "Abrir",
+            onclick: () => void Bridge.openApp(task.id).catch((e) => Bridge.log(e.message)),
         }));
     }
     else if (task.id === "agent_claude-desktop") {
@@ -119,7 +123,7 @@ function idleCard(task, openSettings) {
         }));
     }
     const hookPill = def?.connect.kind === "hooks";
-    if (isComingSoon(task.id) || def?.connect.kind === "none") {
+    if (isComingSoon(task.id) || esAgente(task.id) || def?.connect.kind === "none") {
         // Nothing to set up, and nothing to refresh.
     }
     else if (configured && (hookPill || def?.category !== "ai")) {
@@ -134,7 +138,7 @@ function idleCard(task, openSettings) {
     else if (!configured) {
         actions.append(h("button", { class: "link-btn", style: "color:#8e939c", text: t("Settings…"), onclick: openSettings }));
     }
-    return h("div", { class: "int-card" }, header(task.color, task.id === "integration_claude" ? "VS Code" : task.name, t(def?.subtitle ?? N_("Integration"))), h("div", { class: "int-status" }, dot(status.color, 5), h("span", { text: status.label })), actions);
+    return h("div", { class: "int-card" }, header(task.color, task.name, t(def?.subtitle ?? N_("Integration"))), h("div", { class: "int-status" }, dot(status.color, 5), h("span", { text: status.label })), actions);
 }
 // ── Vercel ────────────────────────────────────────────────────────────────────
 function vercelCard(onDetail) {
@@ -321,7 +325,7 @@ export function renderIntegrationCard(task, hooks) {
         return hooks.detailOpen ? vercelDetail(hooks.closeDetail) : vercelCard(hooks.openDetail);
     }
     if (!hasIntegrationData(task.id))
-        return idleCard(task, hooks.openSettings);
+        return idleCard(task, hooks.openSettings, hooks.talk);
     // With the pulse in, GitHub gets the Mac's richer card and its lists.
     if (task.id === "integration_github") {
         const d = get(task.id);

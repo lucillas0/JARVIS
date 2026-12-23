@@ -12,6 +12,8 @@
   "scripts": {
     "start": "electron .",
     "iconos": "node scripts/generar-iconos.mjs ..",
+    "preload": "node ../tools/generar-preload.cjs",
+    "preex electron": "npm run preload",
 
     "dist": "npm run dist:win",
     "dist:win": "npm run iconos && electron-builder --win nsis --x64",
@@ -26,12 +28,18 @@
     "dist:mac:todo": "npm run iconos && electron-builder --mac dmg zip --x64 --arm64"
   },
   "dependencies": {
-    "better-sqlite3": "^11.3.0",
     "three": "^0.160.0"
   },
   "devDependencies": {
-    "electron": "^31.0.0",
-    "electron-builder": "^24.13.3"
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "overrides": {
+    "tar": "^8.1.12",
+    "plist": "^5.0.1",
+    "semver@7": "^7.8.6",
+    "minimatch@^9.0.3": "^11.0.22",
+    "minimatch@^10.2.5": "^11.0.22"
   },
   "build": {
     "appId": "com.jarvis.assistant",
@@ -42,6 +50,7 @@
       "jarvis-history.js",
       "notch-geometry.js",
       "preload.js",
+      "preload.generado.js",
       "overlay-backend.js",
       "ui/**/*",
       "splash/**/*",
@@ -70,6 +79,10 @@
         "filter": [
           "**/*"
         ]
+      },
+      {
+        "from": "../dist-assets/opencode",
+        "to": "opencode"
       },
       {
         "from": "../wa-bridge",

@@ -3,7 +3,7 @@
  * El orbe es pequeño y está casi siempre en medio de la pantalla, así que la
  * caja de la cámara se pone como una banda discreta en una esquina y se puede
  * plegar. La mano funciona como una tableta: mueve el puntero sobre el orbe y
- * un doble pellizco rápido es un clic (que devuelve a la ventana principal).
+ * cerrar el puño tras señalar devuelve a la ventana principal.
  */
 (function () {
   const capa = document.getElementById('handLayer');
@@ -16,13 +16,9 @@
 
   let tracker = null;
 
-  const ETIQUETAS = {
-    idle: 'SIN MANO', point: 'PUNTERO', spin: 'PELLIZCO', zoom: 'ZOOM',
-  };
-
-  function pista(texto) {
+  function pista(texto, listo = false) {
     estado.textContent = texto || '';
-    estado.className = 'camera-status' + (texto === 'PUNTERO' ? ' ok' : '');
+    estado.classList.toggle('ok', listo);
   }
 
   function parar() {
@@ -31,17 +27,17 @@
     if (cursor) cursor.hidden = true;
     btn.setAttribute('aria-pressed', 'false');
     btn.textContent = '👐 GESTOS';
-    capa.classList.remove('on');
+    capa.classList.remove('on', 'camera-error');
     pista('Gestos apagados');
   }
 
   function moverCursor(p) {
     if (!cursor) return;
     if (!p) { cursor.hidden = true; return; }
+    const position = window.JarvisGestures.pointerPosition(p);
     cursor.hidden = false;
-    // Mapeo de tableta: el recuadro de la cámara cubre toda la ventana.
-    cursor.style.left = (p.x * window.innerWidth) + 'px';
-    cursor.style.top = (p.y * window.innerHeight) + 'px';
+    cursor.style.left = (position.x * (window.innerWidth - 1)) + 'px';
+    cursor.style.top = (position.y * (window.innerHeight - 1)) + 'px';
     cursor.classList.toggle('pinching', !!p.pinching);
   }
 
@@ -61,26 +57,30 @@
     if (tracker) { parar(); return; }
     btn.textContent = '…';
     btn.setAttribute('aria-pressed', 'true');
+    capa.classList.remove('camera-error');
     try {
-      await window.JarvisGestures.loadMediaPipe();
-      const Tracker = window.JarvisGestures.HandTracker;
+        const Tracker = window.JarvisGestures.HandTracker;
       tracker = new Tracker(video, overlay, {
         onPointer: (p) => moverCursor(p),
         onClick: () => clic(),
         // En el orbe no hay tarjetas que arrastrar: el pellizco gira el orbe.
         onRotate: (dx, dy) => { /* el orbe no gira con la mano: se deja */ void dx; void dy; },
         onZoom: () => { /* el zoom del orbe no aporta aquí */ },
-        onStatus: (s) => pista(ETIQUETAS[s.mode] || s.mode),
+        onStatus: (s) => pista(s.hint, s.guide === 'ready'),
       });
-      await tracker.start();
       capa.classList.add('on');
+      pista('Abriendo cámara…');
+      const activeTracker = tracker;
+      await activeTracker.start();
+      if (tracker !== activeTracker || !activeTracker.running) return;
       btn.textContent = '👐 ON';
-      pista('Buscando su mano…');
     } catch (e) {
+      if (tracker) tracker.stop();
       tracker = null;
       btn.textContent = '👐 GESTOS';
       btn.setAttribute('aria-pressed', 'false');
       capa.classList.remove('on');
+      capa.classList.add('camera-error');
       pista('Cámara no disponible: ' + String((e && e.message) || e).slice(0, 80));
     }
   }

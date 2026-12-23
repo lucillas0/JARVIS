@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """El contenido de los apuntes, leído y buscable al instante.
 
 El índice de `campus_index` guardaba los títulos de los cursos. Esto va más
@@ -16,6 +15,7 @@ Cómo se busca: no hay modelo ni nada que espere. Un índice inverso palabra ->
 documento, y se devuelven los párrafos que más casan con la pregunta. Por eso
 responde en milisegundos.
 """
+
 from __future__ import annotations
 
 import io
@@ -41,13 +41,82 @@ _cache_t = 0.0
 _MAX_CHARS = 40000
 
 # Palabras que no sirven para buscar nada.
-_VACIAS = set("""
-de la el los las un una unos unas y o u en a al con por para sin sobre entre
-para que quien cual como cuando donde porque pero si no ser estar tener hacer
-se le lo su sus ya muy mas más menos todo todos toda todas otro otra este
-esta estos estas ahi ahí aqui aquí mismo asi así entonces tambien también
-del desde hasta cada tras segun según ante bajo sobre tras
-""".split())
+_VACIAS = {
+    "de",
+    "la",
+    "el",
+    "los",
+    "las",
+    "un",
+    "una",
+    "unos",
+    "unas",
+    "y",
+    "o",
+    "u",
+    "en",
+    "a",
+    "al",
+    "con",
+    "por",
+    "para",
+    "sin",
+    "sobre",
+    "entre",
+    "que",
+    "quien",
+    "cual",
+    "como",
+    "cuando",
+    "donde",
+    "porque",
+    "pero",
+    "si",
+    "no",
+    "ser",
+    "estar",
+    "tener",
+    "hacer",
+    "se",
+    "le",
+    "lo",
+    "su",
+    "sus",
+    "ya",
+    "muy",
+    "mas",
+    "más",
+    "menos",
+    "todo",
+    "todos",
+    "toda",
+    "todas",
+    "otro",
+    "otra",
+    "este",
+    "esta",
+    "estos",
+    "estas",
+    "ahi",
+    "ahí",
+    "aqui",
+    "aquí",
+    "mismo",
+    "asi",
+    "así",
+    "entonces",
+    "tambien",
+    "también",
+    "del",
+    "desde",
+    "hasta",
+    "cada",
+    "tras",
+    "segun",
+    "según",
+    "ante",
+    "bajo",
+}
 
 # Tipos de actividad cuyo contenido vale la pena leer.
 _TIPOS = ("assign", "page", "book", "resource", "folder", "quiz", "lesson")
@@ -56,6 +125,7 @@ _TIPOS = ("assign", "page", "book", "resource", "folder", "quiz", "lesson")
 def _ruta() -> str:
     try:
         from config import DATA_DIR
+
         base = str(DATA_DIR)
     except Exception:
         base = os.path.expandvars(r"%APPDATA%\JARVIS\brain-data")
@@ -67,9 +137,30 @@ def _norm(texto: str) -> str:
     return "".join(c for c in t if not unicodedata.combining(c))
 
 
-_SUFIJOS = ("ciones", "cion", "ciones", "miento", "amiento", "imiento",
-            "mente", "ados", "adas", "idos", "idas", "acion", "ución",
-            "ando", "iendo", "ado", "ido", "ar", "er", "ir", "es", "s")
+_SUFIJOS = (
+    "ciones",
+    "cion",
+    "ciones",
+    "miento",
+    "amiento",
+    "imiento",
+    "mente",
+    "ados",
+    "adas",
+    "idos",
+    "idas",
+    "acion",
+    "ución",
+    "ando",
+    "iendo",
+    "ado",
+    "ido",
+    "ar",
+    "er",
+    "ir",
+    "es",
+    "s",
+)
 
 
 def _raiz(p: str) -> str:
@@ -149,6 +240,7 @@ def _html_a_texto(html: str) -> str:
 def _descargar(url: str) -> tuple[str, str]:
     """(clase, texto). clase = 'pdf' | 'html' | ''"""
     from integrations import campus
+
     s = campus._client()
     if s is None:
         return "", ""
@@ -162,6 +254,7 @@ def _descargar(url: str) -> tuple[str, str]:
     if r.content[:4] == b"%PDF":
         try:
             from pypdf import PdfReader
+
             rd = PdfReader(io.BytesIO(r.content))
             txt = "\n".join((p.extract_text() or "") for p in rd.pages)
             txt = re.sub(r"[ \t]+", " ", txt)
@@ -179,20 +272,28 @@ def _descargar(url: str) -> tuple[str, str]:
             try:
                 if mod == "docx":
                     import docx as _d
+
                     d = _d.Document(io.BytesIO(r.content))
                     txt = "\n".join(p.text for p in d.paragraphs)
                 elif mod == "pptx":
                     import pptx as _p
+
                     pr = _p.Presentation(io.BytesIO(r.content))
-                    txt = "\n".join(sh.text_frame.text for sl in pr.slides
-                                    for sh in sl.shapes if sh.has_text_frame)
+                    txt = "\n".join(
+                        sh.text_frame.text
+                        for sl in pr.slides
+                        for sh in sl.shapes
+                        if sh.has_text_frame
+                    )
                 else:
                     from odf import teletype
                     from odf import text as _t
                     from odf.opendocument import load
+
                     d = load(io.BytesIO(r.content))
-                    txt = "\n".join(teletype.extractText(p)
-                                    for p in d.getElementsByType(_t.P))
+                    txt = "\n".join(
+                        teletype.extractText(p) for p in d.getElementsByType(_t.P)
+                    )
                 return nombre, txt.strip()[:_MAX_CHARS]
             except Exception:
                 return nombre, ""
@@ -208,21 +309,25 @@ def construir(forzar: bool = False, progreso=None) -> dict:
     if not forzar and os.path.exists(ruta):
         try:
             if (time.time() - os.path.getmtime(ruta)) < 6 * 3600:
-                with open(ruta, "r", encoding="utf-8") as f:
+                with open(ruta, encoding="utf-8") as f:
                     _cache = json.load(f)
                 _cache_t = time.time()
                 _preparar_indice(_cache)
                 return _cache
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "integrations/campus_apuntes.py.modulo")
     if not _build.acquire(blocking=False):
         return _cache or {"docs": []}
     try:
-        from integrations import campus, campus_index as ix
+        from integrations import campus
+        from integrations import campus_index as ix
+
         indice = ix.construir()
         if not campus.login():
             return _cache or {"docs": []}
-        base = campus.base_url()
+        _base = campus.base_url()
         docs: list[dict] = []
         vistos: set = set()
         total = 0
@@ -232,14 +337,22 @@ def construir(forzar: bool = False, progreso=None) -> dict:
             candidatas: list[dict] = []
             for s in ficha.get("secciones", []):
                 if s.get("url"):
-                    candidatas.append({"nombre": s.get("nombre", ""),
-                                       "url": s["url"],
-                                       "tipo": s.get("tipo", "")})
+                    candidatas.append(
+                        {
+                            "nombre": s.get("nombre", ""),
+                            "url": s["url"],
+                            "tipo": s.get("tipo", ""),
+                        }
+                    )
             for t in ficha.get("tareas", []):
                 if t.get("url"):
-                    candidatas.append({"nombre": t.get("nombre", ""),
-                                       "url": t["url"],
-                                       "tipo": t.get("tipo") or "assign"})
+                    candidatas.append(
+                        {
+                            "nombre": t.get("nombre", ""),
+                            "url": t["url"],
+                            "tipo": t.get("tipo") or "assign",
+                        }
+                    )
             for act in candidatas:
                 url = act["url"]
                 if url in vistos:
@@ -254,15 +367,24 @@ def construir(forzar: bool = False, progreso=None) -> dict:
                     continue
                 nombre = re.sub(r"\s+", " ", act["nombre"]).strip()[:160]
                 nombre = nombre.replace("&nbsp;", "").strip(" -\u00a0")
-                docs.append({"curso": cn, "curso_id": cid,
-                             "actividad": nombre,
-                             "tipo": tipo or "assign", "clase": clase,
-                             "url": url, "texto": texto})
+                docs.append(
+                    {
+                        "curso": cn,
+                        "curso_id": cid,
+                        "actividad": nombre,
+                        "tipo": tipo or "assign",
+                        "clase": clase,
+                        "url": url,
+                        "texto": texto,
+                    }
+                )
                 if progreso:
                     progreso(len(docs), total, act["nombre"])
-        _cache = {"generado": time.time(),
-                  "generado_txt": time.strftime("%d/%m/%Y %H:%M"),
-                  "docs": docs}
+        _cache = {
+            "generado": time.time(),
+            "generado_txt": time.strftime("%d/%m/%Y %H:%M"),
+            "docs": docs,
+        }
         _cache_t = time.time()
         _preparar_indice(_cache)
         try:
@@ -270,8 +392,9 @@ def construir(forzar: bool = False, progreso=None) -> dict:
             with open(tmp, "w", encoding="utf-8") as f:
                 json.dump(_cache, f, ensure_ascii=False)
             os.replace(tmp, ruta)
-            log.info("apuntes: %d documentos leidos de %d actividades",
-                     len(docs), total)
+            log.info(
+                "apuntes: %d documentos leidos de %d actividades", len(docs), total
+            )
         except Exception as e:
             log.debug("apuntes: no pude guardar: %s", e)
         return _cache
@@ -285,9 +408,10 @@ def indexar_al_arrancar() -> None:
             if _cache is None:
                 construir()
             else:
-                construir()          # refresca en segundo plano
+                construir()  # refresca en segundo plano
         except Exception as e:
             log.debug("apuntes arranque: %s", e)
+
     threading.Thread(target=_t, name="apuntes-boot", daemon=True).start()
 
 
@@ -295,8 +419,11 @@ def refrescar() -> None:
     def _t():
         try:
             construir(forzar=True)
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "integrations/campus_apuntes.py.modulo")
+
     threading.Thread(target=_t, name="apuntes-refresh", daemon=True).start()
 
 
@@ -306,9 +433,12 @@ def estado() -> dict:
     idx = _cache or construir()
     docs = idx.get("docs", [])
     cursos = sorted({d["curso"] for d in docs})
-    return {"documentos": len(docs), "cursos": cursos,
-            "generado": idx.get("generado_txt", "-"),
-            "caracteres": sum(len(d["texto"]) for d in docs)}
+    return {
+        "documentos": len(docs),
+        "cursos": cursos,
+        "generado": idx.get("generado_txt", "-"),
+        "caracteres": sum(len(d["texto"]) for d in docs),
+    }
 
 
 # --------------------------------------------------------------------------- #
@@ -317,9 +447,9 @@ def estado() -> dict:
 # Índices ya calculados: una vez se trocea el texto de cada documento, no en
 # cada pregunta. Antes buscar un tema costaba 73 ms porque repetía el trabajo
 # de trocear 116.000 caracteres una y otra vez. Ahora es cuestión de restas.
-_toks_doc: list = []        # [set de raíces] por documento
-_idf: dict = {}             # raíz -> peso
-_pas_doc: list = []         # [(set de raíces, texto)] por trozo de cada documento
+_toks_doc: list = []  # [set de raíces] por documento
+_idf: dict = {}  # raíz -> peso
+_pas_doc: list = []  # [(set de raíces, texto)] por trozo de cada documento
 
 
 def _preparar_indice(idx: dict) -> None:
@@ -338,6 +468,7 @@ def _preparar_indice(idx: dict) -> None:
         for x in t:
             cuenta[x] = cuenta.get(x, 0) + 1
     import math
+
     _idf = {x: math.log(1 + n / c) for x, c in cuenta.items()}
 
 
@@ -391,8 +522,7 @@ def buscar(tema: str, limite: int = 6, por_curso: str = "") -> list[dict]:
             continue
         score = sum(idf.get(p, 2.0) for p in comunes)
         # Que aparezca la palabra más rara del tema vale el doble que el resto.
-        if max_idf >= 2.0 and any(idf.get(p, 0) >= max_idf - 0.01
-                                  for p in comunes):
+        if max_idf >= 2.0 and any(idf.get(p, 0) >= max_idf - 0.01 for p in comunes):
             score *= 1.6
         # Si el título de la actividad es el tema, ese es sin duda el bueno:
         # preguntar por 'nftables' tiene que salir 'Router Debian: enrutado y
@@ -409,8 +539,11 @@ def buscar(tema: str, limite: int = 6, por_curso: str = "") -> list[dict]:
     salida = []
     for score, d, i in resultados[:limite]:
         mejor, mejor_p = "", -1.0
-        for tp, texto in (_pas_doc[i] if i < len(_pas_doc)
-                          else [(_p(p), p) for p in _pasajes(d["texto"])]):
+        for tp, texto in (
+            _pas_doc[i]
+            if i < len(_pas_doc)
+            else [(_p(p), p) for p in _pasajes(d["texto"])]
+        ):
             comunes = [t for t in palabras if t in tp]
             if not comunes:
                 continue
@@ -420,9 +553,17 @@ def buscar(tema: str, limite: int = 6, por_curso: str = "") -> list[dict]:
         if not mejor:
             # Ningún pasaje con la palabra exacta: se da el principio del doc.
             mejor = d["texto"][:700]
-        salida.append({"curso": d["curso"], "actividad": d["actividad"],
-                       "tipo": d["tipo"], "clase": d["clase"],
-                       "url": d["url"], "pasaje": mejor, "puntos": score})
+        salida.append(
+            {
+                "curso": d["curso"],
+                "actividad": d["actividad"],
+                "tipo": d["tipo"],
+                "clase": d["clase"],
+                "url": d["url"],
+                "pasaje": mejor,
+                "puntos": score,
+            }
+        )
     return salida
 
 
@@ -446,13 +587,19 @@ def respuesta(tema: str, por_curso: str = "") -> str:
         idx = _cache or construir()
         n = len(idx.get("docs", []))
         if not n:
-            return ("Todavía no he leído los apuntes, señor. Los estoy indexando "
-                    "ahora mismo; en un par de minutos le respondo.")
-        return (f"No encuentro «{tema}» en sus apuntes, señor. "
-                f"Tengo {n} documentos leídos de sus cursos.")
+            return (
+                "Todavía no he leído los apuntes, señor. Los estoy indexando "
+                "ahora mismo; en un par de minutos le respondo."
+            )
+        return (
+            f"No encuentro «{tema}» en sus apuntes, señor. "
+            f"Tengo {n} documentos leídos de sus cursos."
+        )
     c = f"En {hallados[0]['curso']}: " if por_curso else ""
-    return (f"{c}esto es lo que dicen sus apuntes sobre «{tema}», señor:\n\n"
-            + _frase_pedir(tema, hallados))
+    return (
+        f"{c}esto es lo que dicen sus apuntes sobre «{tema}», señor:\n\n"
+        + _frase_pedir(tema, hallados)
+    )
 
 
 def contexto_para_modelo(tema: str, limite: int = 5) -> str:

@@ -1,0 +1,26 @@
+# Cobertura GLOBAL de la batería (todas_las_pruebas.py).
+#
+# Cada suite corre en un subproceso: `parallel = true` hace que cada
+# intérprete escriba su propio `.coverage.bateria.<...>` y luego
+# `coverage combine` los junta. Sin esto, `coverage run` solo mide el
+# lanzador y sale un 90% de un fichero que miente.
+#
+# coverage >= 7.10 arranca la medición en los subprocesos.
+# Uso desde brain/: coverage run --rcfile=.coveragerc.bateria todas_las_pruebas.py
+# Para combinar y reportar, pasa el mismo --rcfile.
+[run]
+patch = subprocess
+parallel = true
+data_file = .coverage.bateria
+source = .
+omit =
+    test_*.py
+    todas_las_pruebas.py
+    verificar_escritorio.py
+    scripts/*
+
+[report]
+show_missing = false
+exclude_lines =
+    pragma: no cover
+    if TYPE_CHECKING:

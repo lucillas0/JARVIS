@@ -1,0 +1,83 @@
+<!DOCTYPE html><html lang="es"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>JARVIS · Instalación</title><style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{background:#070d16;color:#9ec8e0;font:15px/1.55 "Segoe UI",Arial,sans-serif;
+padding:34px 16px;min-height:100vh}
+.wrap{max-width:700px;margin:0 auto}
+h1{color:#e8f2fb;letter-spacing:.3em;font-size:21px;font-weight:600}
+.sub{opacity:.7;margin:6px 0 24px;font-size:13px}
+.paso{display:none}.paso.on{display:block}
+h2{color:#e8f2fb;font-size:15px;margin:0 0 4px}
+.aviso{opacity:.65;font-size:13px;margin-bottom:18px}
+.clave{display:block;background:#0d1725;border:1px solid #1d3346;border-radius:10px;
+padding:14px 16px;margin-bottom:12px}
+.clave:focus-within{border-color:#5da6cc;box-shadow:0 0 0 3px rgba(93,166,204,.16)}
+.et{display:flex;align-items:center;gap:8px;color:#cfe6f5;font-size:14px;margin-bottom:8px}
+.et b{font-size:10px;padding:2px 7px;border-radius:20px;letter-spacing:.1em;font-weight:600}
+.obl{background:#7a3b1c;color:#ffd9c2}
+.opc{background:#173a4d;color:#a8d4ea}
+input{width:100%;background:#071019;border:1px solid #1d3346;border-radius:7px;
+color:#e8f2fb;padding:10px 12px;font:13px ui-monospace,Consolas,monospace}
+input:focus{outline:none;border-color:#5da6cc}
+small{display:block;opacity:.6;font-size:12px;margin-top:6px}
+a{color:#7fc4e8}
+.barra{height:3px;background:#132234;border-radius:3px;overflow:hidden;margin:0 0 24px}
+.barra i{display:block;height:100%;width:50%;background:#5da6cc;transition:width .3s}
+.botones{display:flex;gap:10px;margin-top:20px;flex-wrap:wrap}
+button{border:0;border-radius:8px;padding:11px 20px;font:600 14px "Segoe UI",Arial;
+cursor:pointer;background:#5da6cc;color:#04121c}
+button.sec{background:#16283a;color:#cfe6f5}
+#msg{margin-top:16px;font-size:13px;min-height:20px}
+.ok{color:#7fe0a0}.mal{color:#ff8a8a}
+.modo{display:inline-block;background:#0f2231;border:1px solid #234257;border-radius:20px;
+padding:3px 12px;font-size:11px;letter-spacing:.12em;margin-left:8px}
+</style></head><body><div class="wrap">
+<h1>J.A.R.V.I.S.<span class="modo" id="modo">…</span></h1>
+<p class="sub">Configuración inicial</p>
+<div class="barra"><i id="prog"></i></div>
+<div class="paso on" id="p1">
+  <h2>Paso 1 de 2 · Las claves imprescindibles</h2>
+  <p class="aviso">Con al menos UNA de estas tres JARVIS ya puede hablar con
+  usted. Con las tres va mucho mejor. Ponga las que tenga; las demás las
+  añade luego desde el puesto de mando.</p>
+  __OBL__
+  <div class="botones">
+    <button id="sig">Continuar</button>
+    <button class="sec" id="rapido">De momento, solo una</button>
+  </div>
+</div>
+<div class="paso" id="p2">
+  <h2>Paso 2 de 2 · Funciones adicionales</h2>
+  <p class="aviso">Estas no hacen falta para hablar: abren cosas concretas.
+  Se pueden dejar vacías y rellenar más adelante.</p>
+  __OPC__
+  <div class="botones">
+    <button class="sec" id="volver">Atrás</button>
+    <button id="fin">Guardar y terminar</button>
+  </div>
+</div>
+<div id="msg"></div>
+<p class="aviso" style="margin-top:18px">Token de sesion de JARVIS (para entrar en el centro de mando): <code style="word-break:break-all;display:block;color:#fbbf24;margin-top:6px">__RUTA_TOKEN__</code></p>
+</div><script>
+const $=(s)=>document.querySelector(s);
+function paso(n){document.querySelectorAll('.paso').forEach((p,i)=>p.classList.toggle('on',i===n));
+$('#prog').style.width=((n+1)*50)+'%';}
+$('#sig').onclick=()=>paso(1);
+$('#rapido').onclick=()=>paso(1);
+$('#volver').onclick=()=>paso(0);
+$('#fin').onclick=async()=>{
+  const apis={};
+  document.querySelectorAll('[data-clave]').forEach(i=>{const v=i.value.trim();if(v)apis[i.dataset.clave]=v;});
+  const r=await fetch('/api/config',{method:'POST',headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({apis})});
+  const j=await r.json();
+  const m=$('#msg');
+  if(j.ok){m.className='ok';m.textContent='Guardado, señor. Abriendo la pizarra…';
+    setTimeout(()=>{location.href='/board';},900);}
+  else{m.className='mal';m.textContent='Fallo: '+(j.reason||'');}
+};
+fetch('/api/mode').then(r=>r.json()).then(j=>{
+  $('#modo').textContent=j.modo==='lite'?'MODO LITE':'MODO FULL';
+});
+</script></body></html>

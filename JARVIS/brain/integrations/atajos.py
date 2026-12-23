@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Atajos: nombres cortos que el señor dice y JARVIS abre al instante.
 
 Sin esto, "abre userver26" tardaba diez segundos: ninguna ruta rápida conocía
@@ -15,12 +14,15 @@ Aquí se resuelve de forma determinista, en milisegundos:
 Las máquinas se leen de VirtualBox cada vez, para no quedarse obsoleto si el
 señor añade o renombra una.
 """
+
 from __future__ import annotations
 
 import re
 import threading
 import time
 import unicodedata
+
+# Para registrar los fallos que se tragan a proposito.
 
 _VM_CACHE: list[str] = []
 _VM_T = 0.0
@@ -120,8 +122,11 @@ _APODOS = {
 }
 
 # La página del ciclo: sale del campus de verdad, no de una URL fija.
-_CAMPUS_RE = re.compile(r"\b(pagina\s+(?:del\s+)?ciclo|ciclo|aviesau|campus|"
-                        r"aula\s+virtual|moodle|mis\s+cursos)\b", re.I)
+_CAMPUS_RE = re.compile(
+    r"\b(pagina\s+(?:del\s+)?ciclo|ciclo|aviesau|campus|"
+    r"aula\s+virtual|moodle|mis\s+cursos)\b",
+    re.IGNORECASE,
+)
 
 
 def _sin_tildes(t: str) -> str:
@@ -141,7 +146,6 @@ def vms() -> list[str]:
     lectura nueva se hace en segundo plano. Consultar VirtualBox puede costar
     treinta segundos, y eso no debe retrasar una respuesta de medio segundo.
     """
-    global _VM_T
     if _VM_CACHE and (time.time() - _VM_T) < 600:
         return _VM_CACHE
     if _VM_CACHE:
@@ -159,13 +163,16 @@ def _leer_vms() -> bool:
     nombres: list[str] = []
     try:
         from tools.virtualbox_tools import vbox_list_handler
+
         r = vbox_list_handler({})
-        for v in (r.get("vms") or r.get("machines") or []):
+        for v in r.get("vms") or r.get("machines") or []:
             n = (v.get("name") or "").strip()
             if n:
                 nombres.append(n)
-    except Exception:
-        pass
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "integrations/atajos.py.modulo")
     if nombres:
         _VM_CACHE[:] = nombres
         return True
@@ -177,12 +184,13 @@ def _refrescar_vms() -> None:
     with _vm_lock:
         if _VM_T and (time.time() - _VM_T) < 600:
             return
-        _VM_T = time.time()          # marca antes, para no lanzar dos a la vez
+        _VM_T = time.time()  # marca antes, para no lanzar dos a la vez
 
     def _t():
         global _VM_T
         if _leer_vms():
             _VM_T = time.time()
+
     threading.Thread(target=_t, name="vms-refresh", daemon=True).start()
 
 
@@ -226,8 +234,9 @@ def sitio(pedido: str) -> str:
         if p == _clave(nombre):
             return url
     # coincidencia por prefijo generosa: "marc" -> marca
-    cands = [(n, u) for n, u in SITIOS.items()
-             if _clave(n).startswith(p) and len(p) >= 3]
+    cands = [
+        (n, u) for n, u in SITIOS.items() if _clave(n).startswith(p) and len(p) >= 3
+    ]
     if len(cands) == 1:
         return cands[0][1]
     return ""
@@ -236,8 +245,11 @@ def sitio(pedido: str) -> str:
 def campus_url() -> str:
     try:
         from integrations import campus_index as ix
-        return ix.construir().get("url_mis_cursos", "") or \
-            "https://av.ciclosallerulloa.gal/my/courses.php"
+
+        return (
+            ix.construir().get("url_mis_cursos", "")
+            or "https://av.ciclosallerulloa.gal/my/courses.php"
+        )
     except Exception:
         return "https://av.ciclosallerulloa.gal/my/courses.php"
 
@@ -251,16 +263,20 @@ def resolver(pedido: str) -> dict | None:
     if not q or len(q) < 2:
         return None
     # Ruido que se cuela: "la aplicación de virtualbox" -> "virtualbox"
-    q = re.sub(r"^\s*(?:la\s+|el\s+|los\s+|las\s+|un\s+|una\s+|mis\s+)*"
-               r"(?:aplicacion|programa|app|juego|herramienta|software|pagina|"
-               r"web|sitio)\s+(?:de\s+|del\s+|para\s+)?", "", q, flags=re.I).strip()
+    q = re.sub(
+        r"^\s*(?:la\s+|el\s+|los\s+|las\s+|un\s+|una\s+|mis\s+)*"
+        r"(?:aplicacion|programa|app|juego|herramienta|software|pagina|"
+        r"web|sitio)\s+(?:de\s+|del\s+|para\s+)?",
+        "",
+        q,
+        flags=re.IGNORECASE,
+    ).strip()
     if len(q) < 2:
         return None
 
     # 1) La página del ciclo: va al campus de verdad, no a una URL inventada.
     if _CAMPUS_RE.search(_sin_tildes(q)):
-        return {"tipo": "campus", "nombre": "la página del ciclo",
-                "url": campus_url()}
+        return {"tipo": "campus", "nombre": "la página del ciclo", "url": campus_url()}
 
     # 2) Web por su nombre.
     url = sitio(q)
@@ -268,12 +284,14 @@ def resolver(pedido: str) -> dict | None:
         return {"tipo": "web", "nombre": q, "url": url}
 
     # 3) URL completa o dominio escrito tal cual.
-    if re.match(r"^https?://\S+$", q, re.I):
+    if re.match(r"^https?://\S+$", q, re.IGNORECASE):
         return {"tipo": "web", "nombre": q, "url": q}
     if re.match(r"^[a-z0-9][a-z0-9\-]*(\.[a-z0-9\-]+)+$", _sin_tildes(q)):
-        return {"tipo": "web", "nombre": q,
-                "url": ("http://" + q if q.startswith("http")
-                        else "https://" + q)}
+        return {
+            "tipo": "web",
+            "nombre": q,
+            "url": ("http://" + q if q.startswith("http") else "https://" + q),
+        }
 
     # 4) Máquina virtual.
     vm = _encaja_vm(q)

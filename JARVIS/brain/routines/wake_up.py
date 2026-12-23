@@ -12,10 +12,9 @@ metadatos; jamás inventar: si una fuente falla, se dice con naturalidad.
 
 Todos los pasos son de solo lectura → sin doble canal de confirmación.
 """
+
 import logging
-import threading
 import time
-from typing import Optional
 
 from config import Config
 from integrations import weather as weather_mod
@@ -44,7 +43,9 @@ def _one_line(s: str, max_len: int = 90) -> str:
 
 def _urgent(m: dict) -> bool:
     blob = f"{m.get('subject', '')} {m.get('snippet', '')}".lower()
-    return any(k in blob for k in ("urgente", "urgent", "importante", "important", "asap"))
+    return any(
+        k in blob for k in ("urgente", "urgent", "importante", "important", "asap")
+    )
 
 
 def _speak_flow(reply_fn, texts: list[str]):
@@ -58,28 +59,39 @@ def _speak_flow(reply_fn, texts: list[str]):
 
 def _tech_bite() -> str:
     """Titular tech en una frase + por qué importa en otra. Sin URLs en voz."""
-    items = [i for i in (web_intel.tech_news(limit=3) or [])
-             if (i.get("title") or "").strip()]
+    items = [
+        i
+        for i in (web_intel.tech_news(limit=3) or [])
+        if (i.get("title") or "").strip()
+    ]
     if not items:
         return "No hay noticias frescas de tecnología hoy, señor."
     titles = "\n".join(f"- {_one_line(i['title'], 140)}" for i in items[:3])
-    descs = "\n".join(f"- {_one_line(i.get('summary', ''), 200)}"
-                      for i in items[:3] if i.get("summary"))
+    descs = "\n".join(
+        f"- {_one_line(i.get('summary', ''), 200)}"
+        for i in items[:3]
+        if i.get("summary")
+    )
     # Vía modelo ligero: respeta formato y no inventa (usa solo estos datos)
     try:
         from model_router import ModelRouter
+
         prompt = (
             "Eres JARVIS, mayordomo sobrio. Con SOLO estos titulares (no inventes):\n"
             f"{titles}\n"
-            + (f"Contexto:\n{descs}\n" if descs else "") +
-            "Devuelve EXACTAMENTE dos frases en español: 1) el titular más "
+            + (f"Contexto:\n{descs}\n" if descs else "")
+            + "Devuelve EXACTAMENTE dos frases en español: 1) el titular más "
             "relevante reducido a una frase; 2) por qué importa a quien trabaja "
-            "con tecnología, en una frase. Sin URLs, fuentes ni adornos.")
-        res = ModelRouter().respond([{"role": "user", "content": prompt}],
-                                    light=True)
+            "con tecnología, en una frase. Sin URLs, fuentes ni adornos."
+        )
+        res = ModelRouter().respond([{"role": "user", "content": prompt}], light=True)
         bite = " ".join(str(res.get("reply", "") or "").split())
         if bite:
-            sents = [s.strip() for s in bite.replace("! ", ". ").replace("? ", ". ").split(". ") if s.strip()]
+            sents = [
+                s.strip()
+                for s in bite.replace("! ", ". ").replace("? ", ". ").split(". ")
+                if s.strip()
+            ]
             sents = [(s if s.endswith((".", "!", "?")) else s + ".") for s in sents[:2]]
             if sents:
                 return " ".join(sents)
@@ -96,7 +108,7 @@ def _tech_bite() -> str:
     return (s1 + s2) if s2 else s1
 
 
-def run(emit, speak_fn, engine, music: bool = True) -> Optional[str]:
+def run(emit, speak_fn, engine, music: bool = True) -> str | None:
     """Ejecuta la rutina. speak_fn(texto) encola el TTS.
 
     Devuelve el texto hablado completo (para el historial) o None.
@@ -117,10 +129,17 @@ def run(emit, speak_fn, engine, music: bool = True) -> Optional[str]:
             unit_txt = "°C" if str(Config.WEATHER_UNIT).lower() != "imperial" else "°F"
             if temp is None and not desc:
                 raise RuntimeError("sin datos")
-            temp_txt = f"{round(temp, 1)} grados {unit_txt}" if temp is not None else "temperatura desconocida"
+            temp_txt = (
+                f"{round(temp, 1)} grados {unit_txt}"
+                if temp is not None
+                else "temperatura desconocida"
+            )
             base = f"Fuera hay {temp_txt} y {desc or 'cielo indefinido'}."
             low = desc.lower()
-            extra = next((line for key, line in _SARCASM_NOTE.items() if key in low), _SARCASM_DEFAULT)
+            extra = next(
+                (line for key, line in _SARCASM_NOTE.items() if key in low),
+                _SARCASM_DEFAULT,
+            )
             base += " " + extra
             timeline.append(base)
             speak_fn(base)
@@ -132,17 +151,25 @@ def run(emit, speak_fn, engine, music: bool = True) -> Optional[str]:
         # 3. Agenda: 3-4 próximos en orden, "hora — título"; resto = conteo
         try:
             from integrations import calendar
+
+            conectado = calendar.available()
             events = calendar.list_today(limit=10) or []
-            if not events:
+            if not conectado:
+                summary = "Su calendario no está conectado, señor."
+            elif not events:
                 summary = "Su agenda está tan vacía como mi lista de quehaceres… da igual, no tiene nada hoy."
             else:
                 ordered = sorted(events, key=lambda e: e.get("start") or "")
                 show = ordered[:4]
-                parts = [f"{_hour(e.get('start', ''))} — {_one_line(e.get('summary', 'Sin título'), 60)}"
-                         for e in show]
+                parts = [
+                    f"{_hour(e.get('start', ''))} — {_one_line(e.get('summary', 'Sin título'), 60)}"
+                    for e in show
+                ]
                 summary = "En su agenda: " + ". ".join(parts) + "."
                 if len(ordered) > len(show):
-                    summary += f" Son {len(ordered)} en total; pídame detalle si los quiere."
+                    summary += (
+                        f" Son {len(ordered)} en total; pídame detalle si los quiere."
+                    )
             timeline.append(summary)
             speak_fn(summary)
         except Exception as e:
@@ -153,15 +180,23 @@ def run(emit, speak_fn, engine, music: bool = True) -> Optional[str]:
         # 4a. Gmail: remitente + resumen de una línea, urgentes primero
         try:
             from integrations import gmail
+
+            conectado = gmail.available()
             unread = gmail.unread_summary(limit=6) or []
-            if not unread:
+            if not conectado:
+                msg = "Su correo no está conectado, señor."
+            elif not unread:
                 msg = "Nada en el correo."
             else:
-                ordered = sorted(unread, key=lambda m: (not _urgent(m), m.get("date", "")))
+                ordered = sorted(
+                    unread, key=lambda m: (not _urgent(m), m.get("date", ""))
+                )
                 lines = []
                 for m in ordered[:3]:
                     who = _one_line(m.get("name") or m.get("from") or "Desconocido", 40)
-                    what = _one_line(m.get("subject") or m.get("snippet") or "sin asunto", 80)
+                    what = _one_line(
+                        m.get("subject") or m.get("snippet") or "sin asunto", 80
+                    )
                     lines.append(f"{who}: {what}")
                 msg = "En el correo: " + ". ".join(lines) + "."
                 if len(ordered) > 3:
@@ -176,6 +211,7 @@ def run(emit, speak_fn, engine, music: bool = True) -> Optional[str]:
         # 4b. WhatsApp (solo lectura): conteo honesto, sin citar literal
         try:
             from integrations import whatsapp
+
             wapp = whatsapp.unread_summary()
             if not wapp.get("open"):
                 msg = "WhatsApp cerrado en el PC."
@@ -222,8 +258,8 @@ def run(emit, speak_fn, engine, music: bool = True) -> Optional[str]:
                 log.info("No existe el archivo de música (%s); omisión.", theme)
 
         return " ".join(timeline)
-    except Exception as e:
-        log.exception("Rutina wake-up con error: %s", e)
+    except Exception:
+        log.exception("Rutina wake-up con error")
         return " ".join(timeline) if timeline else None
 
 

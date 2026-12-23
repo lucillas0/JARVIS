@@ -2,7 +2,7 @@
 
 Usa feeds RSS (sin API key) y, si hay apertura de URL, permite resumir contenido.
 """
-import json
+
 import logging
 import re
 import urllib.request
@@ -36,24 +36,30 @@ class _TextExtractor(HTMLParser):
 
 
 def _fetch(url: str, timeout: int = 20) -> str:
-    req = urllib.request.Request(url, headers={
-        "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) JARVIS/1.0"})
+    req = urllib.request.Request(
+        url,
+        headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) JARVIS/1.0"},
+    )
     with urllib.request.urlopen(req, timeout=timeout) as resp:
         return resp.read().decode("utf-8", errors="ignore")
 
 
 def _parse_rss(html: str, limit: int = 5) -> list[dict]:
-    items = re.findall(r"<item>(.*?)</item>", html, re.S)
+    items = re.findall(r"<item>(.*?)</item>", html, re.DOTALL)
     out = []
     for it in items[:limit]:
-        title = re.findall(r"<title>(.*?)</title>", it, re.S)
-        link = re.findall(r"<link>(.*?)</link>", it, re.S)
-        desc = re.findall(r"<description>(.*?)</description>", it, re.S)
+        title = re.findall(r"<title>(.*?)</title>", it, re.DOTALL)
+        link = re.findall(r"<link>(.*?)</link>", it, re.DOTALL)
+        desc = re.findall(r"<description>(.*?)</description>", it, re.DOTALL)
         extract = _TextExtractor()
         extract.feed(desc[0] if desc else "")
-        out.append({"title": (title[0] if title else "").strip(),
-                    "url": (link[0] if link else "").strip(),
-                    "summary": extract.text()[:300]})
+        out.append(
+            {
+                "title": (title[0] if title else "").strip(),
+                "url": (link[0] if link else "").strip(),
+                "summary": extract.text()[:300],
+            }
+        )
     return out
 
 
@@ -80,7 +86,10 @@ def search_news(query: str, limit: int = 4) -> list[dict]:
     """Búsqueda de noticias por término (DuckDuckGo News RSS)."""
     try:
         from urllib.parse import quote
-        html = _fetch(f"https://news.google.com/rss/search?q={quote(query)}&hl=es&gl=ES&ceid=ES:es")
+
+        html = _fetch(
+            f"https://news.google.com/rss/search?q={quote(query)}&hl=es&gl=ES&ceid=ES:es"
+        )
         items = _parse_rss(html, limit=limit)
         if items:
             return items

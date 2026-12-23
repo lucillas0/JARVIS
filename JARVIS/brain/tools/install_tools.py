@@ -1,4 +1,3 @@
-# -*- coding: utf-8 -*-
 """Instalar aplicaciones del ordenador con winget.
 
 Por qué existe: "instálame LibreOffice" no es un problema de modelo, es una
@@ -18,25 +17,30 @@ Aquí se resuelve en local y en milisegundos:
    señor elija: instalar la aplicación equivocada es peor que preguntar.
 3. Antes de instalar se comprueba si ya está presente, para no repetir.
 """
+
 import logging
 import re
 import subprocess
 import threading
+import time
 
 log = logging.getLogger("tools.install")
 
 _NO_WINDOW = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _TIMEOUT_BUSQUEDA = 40
+# Cache de busquedas en winget: (cuando, resultados).
+_CACHE_BUSQUEDA: dict = {}
 _TIMEOUT_INSTALACION = 15 * 60
 
 # --------------------------------------------------------------------- #
 # Catálogo verificado: alias -> (nombre legible, id de winget)
 # --------------------------------------------------------------------- #
 CATALOGO = {
-    "platformtools": ("Platform Tools de Android (adb, para móviles)",
-                      "Google.PlatformTools"),
-    "adb": ("Platform Tools de Android (adb, para móviles)",
-            "Google.PlatformTools"),
+    "platformtools": (
+        "Platform Tools de Android (adb, para móviles)",
+        "Google.PlatformTools",
+    ),
+    "adb": ("Platform Tools de Android (adb, para móviles)", "Google.PlatformTools"),
     "libreoffice": ("LibreOffice", "TheDocumentFoundation.LibreOffice"),
     "libre": ("LibreOffice", "TheDocumentFoundation.LibreOffice"),
     "onlyoffice": ("ONLYOFFICE", "ONLYOFFICE.DesktopEditors"),
@@ -124,7 +128,7 @@ def set_done_hook(fn) -> None:
 
 
 def _avisa(result: dict) -> None:
-    for h in list(_done_hooks):
+    for h in _done_hooks:
         try:
             h(result)
         except Exception as e:
@@ -145,9 +149,16 @@ def _normaliza(texto: str) -> str:
 
 def _winget(args: list, timeout: int) -> tuple[int, str]:
     try:
-        p = subprocess.run(["winget"] + args, capture_output=True, text=True,
-                           timeout=timeout, encoding="utf-8", errors="replace",
-                           creationflags=_NO_WINDOW)
+        p = subprocess.run(
+            ["winget"] + args,
+            capture_output=True,
+            text=True,
+            timeout=timeout,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_NO_WINDOW,
+            check=False,
+        )
         return p.returncode, (p.stdout or "") + (p.stderr or "")
     except FileNotFoundError:
         return 127, "winget no está instalado en este equipo."
@@ -158,15 +169,44 @@ def _winget(args: list, timeout: int) -> tuple[int, str]:
 
 
 def ya_instalada(winget_id: str) -> bool:
-    code, _ = _winget(["list", "--id", winget_id, "--exact",
-                       "--source", "winget", "--accept-source-agreements"], 90)
+    code, _ = _winget(
+        [
+            "list",
+            "--id",
+            winget_id,
+            "--exact",
+            "--source",
+            "winget",
+            "--accept-source-agreements",
+        ],
+        90,
+    )
     return code == 0
 
 
 def _buscar_en_winget(consulta: str) -> list[dict]:
-    code, txt = _winget(["search", "--name", consulta, "--source", "winget",
-                         "--accept-source-agreements"], _TIMEOUT_BUSQUEDA)
+    # Cache: buscar en winget tarda medio segundo (o varios, si el indice
+    # esta roto), y siempre se pregunta lo mismo. Diez minutos de cache
+    # es de sobra: si el senor acaba de instalar algo, ya esta en la lista
+    # de winget de todos modos.
+    ahora = time.time()
+    clave = _normaliza(consulta)
+    guardado = _CACHE_BUSQUEDA.get(clave)
+    if guardado and ahora - guardado[0] < 600:
+        return guardado[1]
+    code, txt = _winget(
+        [
+            "search",
+            "--name",
+            consulta,
+            "--source",
+            "winget",
+            "--accept-source-agreements",
+        ],
+        _TIMEOUT_BUSQUEDA,
+    )
     if code != 0:
+        _CACHE_BUSQUEDA[clave] = (ahora, [])
         return []
     out = []
     for ln in txt.splitlines():
@@ -177,8 +217,42 @@ def _buscar_en_winget(consulta: str) -> list[dict]:
             continue
         m = re.search(r"\s([A-Za-z0-9][\w.\-]*\.[\w.\-]+)\s+(\S+)\s*$", ln)
         if m:
-            out.append({"name": ln[:m.start()].strip(), "id": m.group(1)})
-    return out[:6]
+            out.append({"name": ln[: m.start()].strip(), "id": m.group(1)})
+    out = out[:6]
+    _CACHE_BUSQUEDA[clave] = (ahora, out)
+    return out
+
+
+def resolver_catalogo(nombre: str) -> dict:
+    """Solo el catálogo verificado. Instantáneo: no toca winget.
+
+    Va aparte del `resolver()` porque winget tarda medio segundo (y en un
+    equipo con el índice de winget roto, varios segundos), y el hilo del
+    chat no puede quedarse parado mientras tanto. Con esta función, el
+    chat contesta al instante y, si hace falta, la busqueda lenta va en un
+    hilo aparte.
+    """
+    limpio = (nombre or "").strip(" .¡!¿?\"'")
+    if not limpio:
+        return {"status": "unknown", "candidatos": []}
+    key = _normaliza(limpio)
+    if not key:
+        return {"status": "unknown", "candidatos": []}
+    if key in CATALOGO:
+        app, wid = CATALOGO[key]
+        return {"status": "resolved", "app": app, "id": wid, "candidatos": []}
+    parciales = {
+        k: v for k, v in CATALOGO.items() if len(key) >= 4 and (key in k or k in key)
+    }
+    if len(parciales) == 1:
+        app, wid = next(iter(parciales.values()))
+        return {"status": "resolved", "app": app, "id": wid, "candidatos": []}
+    return {"status": "unknown", "candidatos": []}
+
+
+def en_catalogo(nombre: str) -> bool:
+    """¿Está esta aplicación en el catálogo verificado?"""
+    return resolver_catalogo(nombre).get("status") == "resolved"
 
 
 def resolver(nombre: str) -> dict:
@@ -201,10 +275,11 @@ def resolver(nombre: str) -> dict:
         app, wid = CATALOGO[key]
         return {"status": "resolved", "app": app, "id": wid, "candidatos": []}
     # Coincidencia parcial única dentro del catálogo ("brave browser" -> Brave).
-    parciales = {k: v for k, v in CATALOGO.items()
-                 if len(key) >= 4 and (key in k or k in key)}
+    parciales = {
+        k: v for k, v in CATALOGO.items() if len(key) >= 4 and (key in k or k in key)
+    }
     if len(parciales) == 1:
-        app, wid = list(parciales.values())[0]
+        app, wid = next(iter(parciales.values()))
         return {"status": "resolved", "app": app, "id": wid, "candidatos": []}
 
     # 2) winget, pero solo si la coincidencia es segura.
@@ -222,22 +297,39 @@ def resolver(nombre: str) -> dict:
     if len(seguros) == 1:
         c = seguros[0]
         return {"status": "resolved", "app": c["name"], "id": c["id"], "candidatos": []}
-    return {"status": "ambiguous", "app": "", "id": "",
-            "candidatos": [{"name": c["name"], "id": c["id"]} for c in cands[:5]]}
+    return {
+        "status": "ambiguous",
+        "app": "",
+        "id": "",
+        "candidatos": [{"name": c["name"], "id": c["id"]} for c in cands[:5]],
+    }
 
 
 def _instalar(winget_id: str) -> dict:
-    code, txt = _winget([
-        "install", "--id", winget_id, "--exact", "--source", "winget",
-        "--silent", "--accept-package-agreements", "--accept-source-agreements",
-        "--disable-interactivity",
-    ], _TIMEOUT_INSTALACION)
+    code, txt = _winget(
+        [
+            "install",
+            "--id",
+            winget_id,
+            "--exact",
+            "--source",
+            "winget",
+            "--silent",
+            "--accept-package-agreements",
+            "--accept-source-agreements",
+            "--disable-interactivity",
+        ],
+        _TIMEOUT_INSTALACION,
+    )
     bajo = (txt or "").lower()
     if code == 0 or "ya está instalado" in bajo or "already installed" in bajo:
         return {"ok": True, "id": winget_id, "detalle": txt[-400:]}
     if code == 124:
-        return {"ok": False, "id": winget_id,
-                "detalle": "Se pasó del tiempo de espera. Puede que siga instalándose."}
+        return {
+            "ok": False,
+            "id": winget_id,
+            "detalle": "Se pasó del tiempo de espera. Puede que siga instalándose.",
+        }
     return {"ok": False, "id": winget_id, "detalle": (txt or "")[-500:]}
 
 
@@ -248,10 +340,12 @@ def _hilo_instalar(app: str, winget_id: str) -> None:
             # Para que "abre X" funcione de inmediato sin reiniciar nada.
             try:
                 from tools.system_tools import refresh_index
+
                 refresh_index()
             except Exception as e:
                 log.debug("refresco de índice: %s", e)
         _avisa({"app": app, "id": winget_id, **res})
+
     threading.Thread(target=trabajo, name="instalar-app", daemon=True).start()
 
 
@@ -281,16 +375,20 @@ def install_app_handler(params: dict) -> dict:
 
 
 INSTALL_TOOLS = [
-    {"name": "install_app",
-     "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"app_name": "str"},
-     "description": ("INSTALA una aplicación en el ordenador por su nombre "
-                     "(LibreOffice, ONLYOFFICE, Brave, Wireshark...). Usa esto "
-                     "cuando el señor pida instalar o poner un programa. "
-                     "No abras la página de descargas: esto instala de verdad."),
-     "label": "Instalando aplicación",
-     "handler": install_app_handler},
+    {
+        "name": "install_app",
+        "risk_level": "high",
+        "requires_confirmation": True,
+        "parameters": {"app_name": "str"},
+        "description": (
+            "INSTALA una aplicación en el ordenador por su nombre "
+            "(LibreOffice, ONLYOFFICE, Brave, Wireshark...). Usa esto "
+            "cuando el señor pida instalar o poner un programa. "
+            "No abras la página de descargas: esto instala de verdad."
+        ),
+        "label": "Instalando aplicación",
+        "handler": install_app_handler,
+    },
 ]
 
 TOOLS = INSTALL_TOOLS

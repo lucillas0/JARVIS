@@ -1,3 +1,7 @@
+/* La paleta vive en brain/tokens.css. El generador lo copia aqui
+   al compilar, porque la app de escritorio se empaqueta sola. */
+@import url("./tokens.css");
+
 * {
   margin: 0;
   padding: 0;
@@ -292,7 +296,7 @@ body {
    "SHOW HANDS" salía suelto en mitad del orbe. Va en la esquina inferior
    izquierda, discreto, y el rótulo solo se pinta si detecta manos. */
 .camera-panel {
-  position: absolute;
+  position: fixed;
   left: 24px;
   bottom: 24px;
   z-index: 5;
@@ -322,9 +326,11 @@ body {
   margin-top: 6px;
   min-height: 14px;
   text-align: center;
-  font-size: 11px;
-  letter-spacing: 0.12em;
-  color: rgba(143, 201, 224, 0.75);
+  font-size: 12px;
+  line-height: 1.4;
+  letter-spacing: normal;
+  white-space: normal;
+  color: #d3ebf7;
 }
 .camera-status:empty {
   display: none;
@@ -429,38 +435,46 @@ body {
   color: #e6f7ff;
 }
 
-/* Orbe Ultron (portado de SAGAR-TAMANG/ultron-by-sagar-builds, lib/orbScene.ts)
-   a JavaScript vanilla. Se carga como ES module vía import map (three + addons
-   se sirven desde vendor/, copiados de app/node_modules/three r160). */
-import * as THREE from 'three';
-import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { ShaderPass } from 'three/addons/postprocessing/ShaderPass.js';
+/* La cámara y el dibujo comparten el encuadre completo. */
+.camera-frame {
+  position: relative;
+  width: min(360px, calc(100vw - 64px), 60vh);
+  aspect-ratio: 4 / 3;
+  overflow: hidden;
+  border-radius: 6px;
+  background: #070e16;
+}
+.hand-layer .camera-frame {
+  width: min(176px, calc(100vw - 32px));
+}
+.camera-panel .camera-status { max-width: min(360px, calc(100vw - 64px), 60vh); }
+.hand-layer .camera-status { max-width: min(176px, calc(100vw - 32px)); }
+.camera-panel .camera-frame > .camera-video,
+.camera-panel .camera-frame > .camera-overlay,
+.hand-layer .camera-frame > .camera-video,
+.hand-layer .camera-frame > .camera-overlay {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  object-fit: contain;
+  object-position: center;
+}
+.camera-frame > .camera-video { transform: scaleX(-1); }
+.camera-frame > .camera-overlay { pointer-events: none; }
+.hand-layer { display: block; }
+.hand-layer:not(.on) .camera-frame,
+.hand-layer:not(.on):not(.camera-error) .camera-status { display: none; }
 
-const HOME_POSITION = new THREE.Vector3(0, 0.5, 4.6);
-const MIN_DISTANCE = 0.6;
-const MAX_DISTANCE = 40;
-
-export function createOrbScene(container, opts = {}) {
-  const width = container.clientWidth || window.innerWidth || 300;
-  const height = container.clientHeight || window.innerHeight || 300;
-  const transparent = opts.transparent === true;
-  const lite = opts.lite === true; // orbe compacto de bajo coste (overlay, flotante)
-
-  // ——— SCENE ———
-  const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(55, width / height, 0.1, 500);
-  camera.position.copy(HOME_POSITION);
-
-  const renderer = new THREE.WebGLRenderer({
-    antialias: true,
-    alpha: transparent,
-    premultipliedAlpha: false,
-  });
-  renderer.setSize(width, height);
-  renderer.setPixelRatio(Math.min(window.devicePixelRatio, lite ? 1.25 : 1.5));
-  renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 0.9;
-  if (t
+@media (max-width: 800px) {
+  .hud-controls { left: 24px; }
+  .camera-panel {
+    position: relative;
+    inset: auto;
+    align-self: flex-start;
+  }
+  .camera-panel .camera-frame,
+  .camera-panel .camera-status { max-width: 44vh; }
+  .hud-controls .hud-row { flex-wrap: wrap; justify-content: flex-end; }
+}

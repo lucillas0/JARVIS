@@ -1,0 +1,311 @@
+/* =============================================================================
+   JARVIS · panel de Word
+   =============================================================================
+   Los colores son los de brain/tokens.css (--t-*), escritos aqui porque el
+   panel tambien tiene que verse bien abierto como fichero suelto. Si cambia un
+   token alli, se cambia aqui a mano: es una copia pequena y consciente.
+   ========================================================================== */
+
+:root {
+  color-scheme: dark;
+
+  --t-fondo:       #070a11;
+  --t-panel:       #0c111b;
+  --t-panel-2:     #111827;
+  --t-panel-3:     #151d2e;
+  --t-linea:       #1e293b;
+  --t-linea-suave: rgba(30, 41, 59, .55);
+  --t-texto:       #e6edf8;
+  --t-texto-2:     #9fb0c9;
+  --t-texto-3:     #7a89a1;
+  --t-acento:      #38bdf8;
+  --t-acento-suave: rgba(56, 189, 248, .12);
+  --t-ok:          #34d399;
+  --t-aviso:       #fbbf24;
+  --t-error:       #f87171;
+  --t-radio:       12px;
+  --t-radio-s:     8px;
+  --t-ui:   "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
+  --t-mono: "Cascadia Mono", Consolas, ui-monospace, monospace;
+}
+
+* { box-sizing: border-box; }
+
+[hidden] { display: none !important; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--t-fondo);
+  color: var(--t-texto);
+  font: 13.5px/1.45 var(--t-ui);
+}
+
+body {
+  padding: 0 12px 14px;
+  min-height: 100vh;
+}
+
+/* --- cabecera ------------------------------------------------------------ */
+.cabecera {
+  position: sticky;
+  top: 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 -12px 12px;
+  padding: 12px;
+  background: color-mix(in srgb, var(--t-fondo) 88%, transparent);
+  backdrop-filter: blur(8px);
+  border-bottom: 1px solid var(--t-linea-suave);
+}
+
+.marca {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+
+.orbe {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  border: 2px solid var(--t-acento);
+  box-shadow: 0 0 0 3px var(--t-acento-suave), 0 0 14px var(--t-acento-suave);
+  position: relative;
+  flex: none;
+}
+
+.orbe::after {
+  content: "";
+  position: absolute;
+  inset: 4px;
+  border-radius: 50%;
+  background: var(--t-texto);
+  opacity: .85;
+}
+
+h1 {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: .12em;
+}
+
+/* --- avisos -------------------------------------------------------------- */
+.aviso {
+  margin: 0 0 12px;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--t-aviso) 45%, var(--t-linea));
+  background: color-mix(in srgb, var(--t-aviso) 10%, transparent);
+  border-radius: var(--t-radio-s);
+  color: var(--t-texto-2);
+  font-size: 12px;
+}
+
+/* --- paneles ------------------------------------------------------------- */
+.panel {
+  background: var(--t-panel);
+  border: 1px solid var(--t-linea);
+  border-radius: var(--t-radio);
+  padding: 12px;
+  margin: 0 0 10px;
+}
+
+h2 {
+  margin: 0 0 9px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+  color: var(--t-texto-2);
+}
+
+h3 {
+  margin: 0 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--t-aviso);
+}
+
+/* --- campos -------------------------------------------------------------- */
+label {
+  display: block;
+  margin: 9px 0 4px;
+  font-size: 11.5px;
+  color: var(--t-texto-2);
+}
+
+label:first-of-type { margin-top: 0; }
+
+input,
+textarea {
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid var(--t-linea);
+  border-radius: var(--t-radio-s);
+  background: var(--t-panel-2);
+  color: var(--t-texto);
+  font: inherit;
+  resize: vertical;
+}
+
+textarea { min-height: 62px; }
+
+input::placeholder,
+textarea::placeholder { color: var(--t-texto-3); }
+
+input:focus,
+textarea:focus {
+  outline: none;
+  border-color: var(--t-acento);
+  box-shadow: 0 0 0 3px var(--t-acento-suave);
+}
+
+/* --- botones ------------------------------------------------------------- */
+.fila {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 9px;
+}
+
+button {
+  flex: 1 1 auto;
+  padding: 7px 11px;
+  border-radius: var(--t-radio-s);
+  border: 1px solid var(--t-linea);
+  background: var(--t-panel-3);
+  color: var(--t-texto);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+  transition: background .12s, border-color .12s, transform .06s;
+}
+
+button:hover:not(:disabled) { border-color: var(--t-acento); }
+
+button:active:not(:disabled) { transform: translateY(1px); }
+
+button:disabled {
+  opacity: .5;
+  cursor: progress;
+}
+
+button:focus-visible {
+  outline: 2px solid var(--t-acento);
+  outline-offset: 2px;
+}
+
+.principal {
+  background: var(--t-acento);
+  border-color: var(--t-acento);
+  color: #04121c;
+  font-weight: 600;
+}
+
+.principal:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--t-acento) 85%, white);
+}
+
+.peligro {
+  background: color-mix(in srgb, var(--t-error) 22%, var(--t-panel-3));
+  border-color: color-mix(in srgb, var(--t-error) 55%, var(--t-linea));
+  color: var(--t-texto);
+}
+
+.icono {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  font-size: 15px;
+  line-height: 1;
+}
+
+/* --- plan de OpenCode ---------------------------------------------------- */
+.plan {
+  margin-top: 11px;
+  padding: 10px;
+  border: 1px solid color-mix(in srgb, var(--t-aviso) 45%, var(--t-linea));
+  background: color-mix(in srgb, var(--t-aviso) 8%, transparent);
+  border-radius: var(--t-radio-s);
+}
+
+.plan pre {
+  margin: 6px 0 0;
+  max-height: 190px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: 11.5px/1.5 var(--t-mono);
+  color: var(--t-texto);
+}
+
+/* --- actividad ----------------------------------------------------------- */
+#salida {
+  margin: 0;
+  max-height: 240px;
+  overflow: auto;
+  padding: 9px;
+  border: 1px solid var(--t-linea-suave);
+  border-radius: var(--t-radio-s);
+  background: var(--t-fondo);
+  color: var(--t-texto-2);
+  font: 11.5px/1.5 var(--t-mono);
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+#salida .ok { color: var(--t-ok); }
+#salida .mal { color: var(--t-error); }
+#salida .aviso { color: var(--t-aviso); }
+
+.nota {
+  margin: 8px 0 0;
+  font-size: 11.5px;
+  color: var(--t-texto-3);
+}
+
+code {
+  font: 11px var(--t-mono);
+  color: var(--t-texto-2);
+}
+
+/* --- pie ----------------------------------------------------------------- */
+footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-top: 4px;
+  font-size: 11px;
+  color: var(--t-texto-3);
+}
+
+.punto {
+  font-size: 12px;
+  color: var(--t-texto-3);
+}
+
+.punto.ok { color: var(--t-ok); }
+.punto.malo { color: var(--t-error); }
+.punto.trabajando { color: var(--t-aviso); animation: latido 1.1s ease-in-out infinite; }
+
+@keyframes latido {
+  50% { opacity: .35; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  * { animation: none !important; transition: none !important; }
+}
+
+.oculto {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+}

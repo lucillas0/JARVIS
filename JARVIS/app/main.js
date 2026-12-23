@@ -1,11 +1,18 @@
 const { app, BrowserWindow, ipcMain, Tray, Menu, shell, screen, globalShortcut, utilityProcess } = require('electron');
 const path = require('path');
+const { pathToFileURL } = require('url');
 const fs = require('fs');
 const { spawn, spawnSync } = require('child_process');
 const crypto = require('crypto');
-const Database = require('better-sqlite3');
+const { DatabaseSync } = require('node:sqlite');
 const { readJarvisConversation } = require('./jarvis-history');
-const { notchHitTest, roundedRectRows } = require('./notch-geometry');
+const { notchHitTest } = require('./notch-geometry');
+
+if (!app.requestSingleInstanceLock()) app.exit(0);
+app.on('second-instance', () => {
+  if (splashWindow && !splashWindow.isDestroyed()) splashWindow.focus();
+  else if (hudWindow && !hudWindow.isDestroyed()) restoreMain();
+});
 
 // En desarrollo, los recursos viven junto al proyecto; empaquetado, en resources/.
 const ROOT_DIR = app.isPackaged ? process.resourcesPath : path.join(__dirname, '..');
@@ -17,12 +24,64 @@ const ASSETS_DIR = app.isPackaged ? path.join(process.resourcesPath, 'assets') :
 let notchWindow = null;
 let notchHidden = false;
 let notchExpanded = false;
-let notchContentHeight = 360;
-let notchHovered = false;
 let notchPointerTimer = null;
 let globalShortcuts = {};
 let bootstrapPromise = null;
 let tray = null;
+let desktopHand = null;
+
+function isHudFrame(event) {
+  return hudWindow && !hudWindow.isDestroyed()
+    && event.sender === hudWindow.webContents
+    && event.senderFrame === hudWindow.webContents.mainFrame
+    && event.senderFrame.url === pathToFileURL(path.join(__dirname, 'ui', 'index.html')).href;
+}
+
+function stopDesktopHand() {
+  if (!desktopHand) return;
+  const { child } = desktopHand;
+  desktopHand = null;
+  child.stdin.destroy();
+  child.kill();
+  if (hudWindow && !hudWindow.isDestroyed() && !hudWindow.webContents.isDestroyed()) {
+    hudWindow.webContents.send('hand:desktop-stopped');
+  }
+}
+
+ipcMain.handle('hand:desktop-start', (event) => {
+  if (process.platform !== 'win32' || !isHudFrame(event) || !hudWindow.isFocused()) return false;
+  if (desktopHand) return true;
+  const python = venvPy();
+  if (!fs.existsSync(python)) return false;
+  const child = spawn(python, [path.join(BRAIN_DIR, 'vision', 'windows_pointer.py')], {
+    windowsHide: true, stdio: ['pipe', 'ignore', 'ignore'],
+  });
+  desktopHand = { child, displayId: screen.getDisplayMatching(hudWindow.getBounds()).id, lastClick: 0 };
+  const cleanup = () => { if (desktopHand?.child === child) stopDesktopHand(); };
+  child.on('error', cleanup);
+  child.on('exit', cleanup);
+  child.stdin.on('error', cleanup);
+  return true;
+});
+
+ipcMain.on('hand:desktop-stop', (event) => { if (isHudFrame(event)) stopDesktopHand(); });
+ipcMain.on('hand:desktop-point', (event, x, y, click) => {
+  if (!desktopHand || !isHudFrame(event) || !hudWindow.isVisible() || hudWindow.isMinimized()) return;
+  if (![x, y].every((n) => Number.isFinite(n) && n >= 0 && n <= 1)) return;
+  const display = screen.getAllDisplays().find(({ id }) => id === desktopHand.displayId);
+  if (!display) { stopDesktopHand(); return; }
+  const { bounds } = display;
+  const at = Date.now();
+  if (click === true && at - desktopHand.lastClick < 350) return;
+  const { child } = desktopHand;
+  if (!child.stdin.writable || child.stdin.writableLength > 256) return;
+  const point = screen.dipToScreenPoint({
+    x: bounds.x + Math.round(x * (bounds.width - 1)),
+    y: bounds.y + Math.round(y * (bounds.height - 1)),
+  });
+  if (click === true) desktopHand.lastClick = at;
+  child.stdin.write(`${click === true ? 'click' : 'move'} ${point.x} ${point.y}\n`);
+});
 
 function brainDataDir() {
   let ud = null;
@@ -48,22 +107,35 @@ function openNotchApp(identifier) {
   if (!id) return false;
   const shortcuts = {
     freebuff: ['freebuff'], agent_freebuff: ['freebuff'], agent_opencode: ['opencode'],
-    integration_claude: ['code'], agent_cursor: ['cursor'], agent_codex: ['codex'],
+    integration_claude: ['claude'], agent_cursor: ['cursor'], agent_codex: ['codex'],
     agent_antigravity: ['antigravity'],
   };
   const terms = shortcuts[id] || [id.replace(/^agent_/, '').replace(/^integration_/, '')];
   let apps = [];
-  try { apps = listApps() || []; } catch { /* app index unavailable */ }
+  // «Claude» en el índice de apps es Claude Desktop; aquí se abre el de terminal.
+  try { if (id !== 'integration_claude') apps = listApps() || []; } catch { /* app index unavailable */ }
   const match = apps.find((app) => terms.some((term) =>
     String(app.id || '').toLowerCase() === term || String(app.name || '').toLowerCase() === term ||
     String(app.name || '').toLowerCase().includes(term)));
   if (match?.path) { void shell.openPath(String(match.path)); return true; }
   if (process.platform === 'win32') {
-    try { spawn('cmd', ['/c', 'start', '', terms[0]], { detached: true, windowsHide: true, stdio: 'ignore' }).unref(); return true; }
+    // cmd.exe sigue interpretando & | ^ % > < aunque el argumento venga en su
+    // propia posicion del array: spawn sin shell NO protege de eso, porque aqui
+    // si se invoca a cmd a proposito. Un id como "x & whoami" ejecutaba el
+    // segundo comando entero. Se filtra antes de tocar la consola.
+    const objetivo = String(terms[0] || '');
+    if (!objetivo || !ES_SEGURO_EN_CMD.test(objetivo)) {
+      console.warn('[JARVIS] Nombre de app con caracteres de consola, lo descarto:', objetivo);
+      return false;
+    }
+    try { spawn('cmd', ['/c', 'start', '', objetivo], { detached: true, windowsHide: true, stdio: 'ignore' }).unref(); return true; }
     catch { /* app is not installed */ }
   }
   return false;
 }
+// Lo que cmd.exe trata como algo mas que texto. Las comillas y el % se permitirian
+// en una ruta, pero aqui solo llegan nombres de app, que no los llevan nunca.
+const ES_SEGURO_EN_CMD = /^[A-Za-z0-9._+ -]{1,64}$/;
 function startNewNotchConversation() {
   try {
     // Keep JARVIS as the one source of truth; archive for Coucou's local session only.
@@ -89,7 +161,20 @@ function sendNotchMessage(message, context) {
     text += `\n[Archivo adjunto: ${String(context.name || 'documento').slice(0, 200)}]\n${content}${context.truncated || context.content.length > 24000 ? '\n[contenido truncado]' : ''}`;
   }
   return new Promise((resolve, reject) => {
-    const socket = new WebSocket('ws://127.0.0.1:8000/ws');
+    // El token va en la URL: el brain ya no acepta el WebSocket sin el
+    // (brain/auth.py). Aqui se abre un socket por mensaje, y esperar al token
+    // no es opcion: sin el, cada pregunta desde el notch se rechazaria.
+    if (!brainTokenValue()) {
+      esperarToken(4000).then((t) => {
+        if (!t) { reject(new Error('El cerebro no está listo todavía.')); return; }
+        enviar(t);
+      }).catch(() => reject(new Error('El cerebro no está listo todavía.')));
+      return;
+    }
+    enviar(brainTokenValue());
+
+    function enviar(token) {
+      const socket = new WebSocket('ws://127.0.0.1:8000/ws?token=' + encodeURIComponent(token));
     let settled = false;
     const timer = setTimeout(() => finish(new Error('JARVIS tardó demasiado en responder. Comprueba el historial antes de reintentar.')), 180000);
     const finish = (error, result) => {
@@ -112,6 +197,7 @@ function sendNotchMessage(message, context) {
     });
     socket.addEventListener('error', () => finish(new Error('No se pudo conectar con el Brain de JARVIS.')), { once: true });
     socket.addEventListener('close', () => { if (!settled) finish(new Error('Se perdió la conexión con el Brain de JARVIS.')); }, { once: true });
+    }
   });
 }
 
@@ -125,7 +211,57 @@ function requirementsFile() {
   return path.join(BRAIN_DIR, process.platform === 'win32' ? 'requirements.txt' : 'requirements-desktop.txt');
 }
 function requirementsHash() {
-  return crypto.createHash('sha256').update(fs.readFileSync(requirementsFile())).digest('hex');
+  // Se hashean los dos ficheros: si se anade un acelerador tambien hay que
+  // pasar por el instalador, o el usuario se queda sin el sin enterarse.
+  const partes = [requirementsFile(), path.join(BRAIN_DIR, 'requirements-extras.txt')];
+  const h = crypto.createHash('sha256');
+  for (const f of partes) {
+    h.update('\n#' + path.basename(f) + '\n');
+    try { h.update(fs.readFileSync(f)); } catch { h.update('(ausente)'); }
+  }
+  return h.digest('hex');
+}
+
+// ------------------------------------------------------------------ //
+// Version: si la app se ha actualizado y el cerebro no, hay que repairarlo
+// ------------------------------------------------------------------ //
+// El sello va en los datos de usuario, no en la instalacion, para que sobreviva
+// a reinstalar. Empaquetado manda la version del propio ejecutable; en
+// desarrollo se lee JARVIS/VERSION, que es la fuente unica del repo.
+function installStatePath() {
+  const ud = userDataPath();
+  return ud ? path.join(ud, 'install-state.json') : null;
+}
+function appVersion() {
+  if (app.isPackaged) { try { return String(app.getVersion()); } catch { /* sin version */ } }
+  try { return fs.readFileSync(path.join(ROOT_DIR, 'VERSION'), 'utf8').trim() || '0.0.0'; }
+  catch { return '0.0.0'; }
+}
+function readInstallState() {
+  const file = installStatePath();
+  if (!file) return {};
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')) || {}; } catch { return {}; }
+}
+function writeInstallState(extra = {}) {
+  const file = installStatePath();
+  if (!file) return;
+  try {
+    fs.writeFileSync(file, JSON.stringify({
+      version: appVersion(), deps: requirementsHash(), at: new Date().toISOString(), ...extra,
+    }, null, 2), 'utf8');
+  } catch (err) {
+    console.error('[JARVIS] No pude guardar el sello de version:', err.message);
+  }
+}
+// El sello solo se mira si ya hay venv: sin venv no hay nada que comparar y el
+// instalador se encarga. Y si no hay sello (instalacion anterior a esto), se
+// acepta tal cual: darlo por bueno evita una reinstalacion de varios minutos
+// solo por no tener un fichero.
+function versionAlDia() {
+  if (!venvUsable()) return false;
+  const s = readInstallState();
+  if (!s.version) return true;
+  return s.version === appVersion();
 }
 function pythonLaunchCandidates() { return process.platform === 'win32' ? ['py', 'python', 'python3'] : ['python3', 'python']; }
 function resolveVenvHome(home) {
@@ -147,6 +283,8 @@ let splashWindow = null;
 let overlayWindow = null;
 let overlayPendingShow = false;
 let brainProcess = null;
+let brainRetryTimer = null;
+let brainFailures = 0;
 let perfInterval = null;
 let lastCpuInfo = null;
 let overlayToggleLock = false;
@@ -161,13 +299,17 @@ let waQuitting = false;
 function initDb() {
   const userPath = app.getPath('userData');
   if (!fs.existsSync(userPath)) fs.mkdirSync(userPath, { recursive: true });
-  db = new Database(path.join(userPath, 'jarvis.db'));
+  db = new DatabaseSync(path.join(userPath, 'jarvis.db'));
   db.exec(`
     CREATE TABLE IF NOT EXISTS messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       role TEXT NOT NULL,
       content TEXT NOT NULL,
       created_at TEXT DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE TABLE IF NOT EXISTS settings (
+      key TEXT PRIMARY KEY,
+      value TEXT NOT NULL
     );
   `);
 }
@@ -232,7 +374,7 @@ function readEnv() {
   return readEnvFile(ENV_FILE);
 }
 
-const API_KEY_NAMES = ['GROQ_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'WEATHER_API_KEY', 'DISCORD_BOT_TOKEN', 'DISCORD_OWNER_ID', 'VBOX_GUEST_USER', 'VBOX_GUEST_PASSWORD', 'CAMPUS_USER', 'CAMPUS_PASSWORD', 'RASPBERRY_HOST', 'RASPBERRY_PORT', 'RASPBERRY_USER', 'RASPBERRY_PASSWORD', 'NEXTCLOUD_URL', 'NEXTCLOUD_USER', 'NEXTCLOUD_PASSWORD'];
+const API_KEY_NAMES = ['GROQ_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY', 'WEATHER_API_KEY', 'DISCORD_BOT_TOKEN', 'DISCORD_OWNER_ID', 'VBOX_GUEST_USER', 'VBOX_GUEST_PASSWORD', 'CAMPUS_USER', 'CAMPUS_PASSWORD', 'RASPBERRY_HOST', 'RASPBERRY_PORT', 'RASPBERRY_USER', 'RASPBERRY_PASSWORD', 'NEXTCLOUD_URL', 'NEXTCLOUD_USER', 'NEXTCLOUD_PASSWORD', 'WORDPRESS_URL', 'WORDPRESS_USER', 'WORDPRESS_APP_PASSWORD'];
 
 function hasAnyApiKey() {
   const persisted = persistEnvPath() && readEnvFile(persistEnvPath());
@@ -285,14 +427,16 @@ function venvUsable() {
   const venvPython = venvPy();
   const cfg = path.join(venvDir(), 'pyvenv.cfg');
   if (!fs.existsSync(venvPython) || !fs.existsSync(cfg)) return false;
-  const m = fs.readFileSync(cfg, 'utf8').match(/^home\s*=\s*(.+)$/m);
+  const config = fs.readFileSync(cfg, 'utf8');
+  if (process.platform === 'win32' && !/^version\s*=\s*3\.(?:11|12)\./m.test(config)) return false;
+  const m = config.match(/^home\s*=\s*(.+)$/m);
   if (!m) return false;
   const home = m[1].trim();
   return resolveVenvHome(home);
 }
 
 function startBrain() {
-  if (brainProcess) return;
+  if (brainProcess || waQuitting) return;
   try { fs.mkdirSync(brainDataDir(), { recursive: true }); } catch (err) {
     console.error('[JARVIS] No pude crear el directorio de datos:', err.message);
     return;
@@ -311,6 +455,21 @@ function startBrain() {
     fs.closeSync(logOut);
     fs.closeSync(logErr);
     brainProcess.unref();
+    const child = brainProcess;
+    const started = Date.now();
+    child.once('close', (code) => {
+      if (brainProcess !== child) return;
+      brainProcess = null;
+      if (waQuitting) return;
+      brainFailures = Date.now() - started >= 60000 ? 1 : brainFailures + 1;
+      console.error('[JARVIS] El cerebro se detuvo con código', code);
+      if (brainFailures <= 3) {
+        brainRetryTimer = setTimeout(() => {
+          brainRetryTimer = null;
+          startBrain();
+        }, brainFailures * 2000);
+      }
+    });
     brainProcess.on('error', (err) => {
       console.error('[JARVIS] No pude lanzar el brain:', err.message);
     });
@@ -320,11 +479,79 @@ function startBrain() {
   }
 }
 
+// Para el proceso anterior antes de arrancar otro. Sin esto, "Reiniciar
+// cerebro" hacia brainProcess = null y startBrain(): el uvicorn viejo se
+// quedaba huerfano y sin poder matarlo, y el nuevo se caia con "address
+// already in use". El proceso estaba en unref(), asi que tampoco se iba solo
+// al salir de la app.
+function stopBrain() {
+  clearTimeout(brainRetryTimer);
+  brainRetryTimer = null;
+  const viejo = brainProcess;
+  brainProcess = null;
+  if (!viejo) return;
+  try { viejo.kill(); } catch { /* ya estaba */ }
+}
+
+function restartBrain() {
+  stopBrain();
+  brainFailures = 0;
+  setTimeout(() => startBrain(), 500);
+}
+
+// El token que el brain exige para abrir el WebSocket (ver brain/auth.py).
+// Vive en el mismo directorio de datos que la base de datos, que es lo unico
+// persistente, asi que sobrevive a reinstalar.
+//
+// Se lee del fichero que escribe el brain. Si aun no esta (que pasa la primera
+// vez, si la app arranca antes que el cerebro), se espera un poco y se reintenta:
+// antes de inventarlo aqui, que entonces el brain tendria otro y no cuadrarian.
+let brainToken = null;
+function tokenFile() { return path.join(brainDataDir(), 'jarvis.token'); }
+function brainTokenValue() {
+  if (brainToken) return brainToken;
+  try {
+    const t = fs.readFileSync(tokenFile(), 'utf8').trim();
+    if (t) { brainToken = t; return t; }
+  } catch { /* todavia no existe */ }
+  return '';
+}
+// Se llama justo antes de abrir cada WebSocket. Si el brain aun no ha escrito
+// el fichero, espera un poco y reintenta: el cerebro lo crea en su primer uso.
+async function esperarToken(ms = 6000) {
+  const t0 = Date.now();
+  while (Date.now() - t0 < ms) {
+    const t = brainTokenValue();
+    if (t) return t;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+  return brainTokenValue();
+}
+function invalidateToken() { brainToken = null; }
+
+// "Reparar instalacion" desde el menu: borra el sello de version y el testigo
+// de dependencias y vuelve a pasar por el instalador, que ya es idempotente.
+// Es lo mismo que hace falta cuando el venv se rompe por una actualizacion de
+// Python, pero sin salir de la app ni abrir una consola.
+function repararInstalacion() {
+  try { fs.rmSync(VENV_OK(), { force: true }); } catch { /* noop */ }
+  const sello = installStatePath();
+  if (sello) { try { fs.rmSync(sello, { force: true }); } catch { /* noop */ } }
+  stopBrain();
+  createSplash();
+  ensureBrainEnv().then(() => startBrain());
+}
+
 // ------------------------------------------------------------------ //
 // Instalación del venv del brain al primer arranque (pantalla de carga)
 // ------------------------------------------------------------------ //
 const VENV_OK = venvOk;
 let setupResolve = null;
+let setupConfigResolve = null;
+// "Configurar mas tarde" en el instalador: no se molesta con el asistente en
+// este arranque, pero se vuelve a preguntar la proxima vez. Antes se marcaba
+// como omitido para siempre y no quedaba ninguna forma de meter la clave.
+let wizardPostpuesto = false;
 
 function venvReady() {
   if (!venvUsable()) return false;
@@ -336,9 +563,13 @@ function venvReady() {
 }
 
 function findPython() {
-  const tryResolve = (cmd) => {
+  const windows = process.platform === 'win32';
+  const tryResolve = (cmd, args = []) => {
     try {
-      const res = spawnSync(cmd, ['-c', 'import sys; print(sys.executable)'], {
+      const probe = windows
+        ? 'import sys; sys.exit(1) if sys.version_info[:2] not in ((3, 11), (3, 12)) else print(sys.executable)'
+        : 'import sys; print(sys.executable)';
+      const res = spawnSync(cmd, [...args, '-c', probe], {
         encoding: 'utf8', timeout: 15000, windowsHide: true,
       });
       if (res.status === 0 && res.stdout) {
@@ -349,25 +580,63 @@ function findPython() {
     return null;
   };
 
-  const viaShell = pythonLaunchCandidates().map(tryResolve).find(Boolean);
+  if (windows) {
+    const viaLauncher = tryResolve('py', ['-3.12']) || tryResolve('py', ['-3.11']);
+    if (viaLauncher) return viaLauncher;
+  }
+  const viaShell = pythonLaunchCandidates().map((cmd) => tryResolve(cmd)).find(Boolean);
   if (viaShell) return viaShell;
   if (process.platform !== 'win32') return null;
 
   const la = process.env.LOCALAPPDATA;
-  if (process.platform !== 'win32') return null;
   const fallbacks = [
     la && path.join(la, 'Programs', 'Python', 'Python312', 'python.exe'),
     la && path.join(la, 'Programs', 'Python', 'Python311', 'python.exe'),
     process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Python312', 'python.exe'),
     process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Python311', 'python.exe'),
   ].filter(Boolean);
-  return fallbacks.find((p) => fs.existsSync(p)) || null;
+  return fallbacks.map((p) => tryResolve(p)).find(Boolean) || null;
 }
 
+let setupProgressState = null;
+
 function sendSetup(evt) {
+  // Se guarda el ultimo estado para reenviarlo cuando la ventana termine de
+  // cargar: runSetup empieza antes de que el HTML este listo y, sin esto, los
+  // primeros pasos se perdian y la barra arrancaba a ciegas.
+  setupProgressState = Object.assign({ version: app.getVersion() }, evt);
   if (splashWindow && !splashWindow.isDestroyed()) {
-    splashWindow.webContents.send('setup:progress', evt);
+    splashWindow.webContents.send('setup:progress', setupProgressState);
   }
+}
+
+// El instalador se detiene en el paso de configuracion hasta que el usuario
+// guarda una clave o elige hacerlo mas tarde. Si la ventana se cierra o pasan
+// diez minutos sin respuesta, se sigue como si se hubiera omitido: mejor
+// arrancar sin clave que quedarse clavado al 92%.
+function esperarConfiguracion() {
+  if (!splashWindow || splashWindow.isDestroyed()) return Promise.resolve();
+  return new Promise((resolve) => {
+    let terminada = false;
+    const terminar = () => {
+      if (terminada) return;
+      terminada = true;
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      setupConfigResolve = null;
+      wizardPostpuesto = true;
+      terminar();
+    }, 10 * 60 * 1000);
+    setupConfigResolve = terminar;
+  });
+}
+
+function resolverConfiguracion() {
+  const terminar = setupConfigResolve;
+  setupConfigResolve = null;
+  if (terminar) terminar();
 }
 
 function stripAnsi(s) {
@@ -379,22 +648,32 @@ function runCmd(cmd, args, opts) {
   opts = opts || {};
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, { cwd: opts.cwd || BRAIN_DIR, windowsHide: true, shell: opts.shell });
-    let buf = '';
-    const feed = (chunk) => {
-      buf += chunk.toString();
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = stripAnsi(buf.slice(0, i));
-        buf = buf.slice(i + 1);
-        if (line && opts.onLine) opts.onLine(line);
+    let diagnostic = '';
+    const report = (line) => {
+      if (!line) return;
+      if (/^(ERROR:|No Python at |.*No module named pip)/i.test(line)) {
+        diagnostic = line.replace(/https?:\/\/\S+/gi, '[URL]').slice(0, 180);
       }
+      if (opts.onLine) opts.onLine(line);
     };
-    child.stdout && child.stdout.on('data', feed);
-    child.stderr && child.stderr.on('data', feed);
+    const readers = [child.stdout, child.stderr].filter(Boolean).map((stream) => {
+      let buf = '';
+      stream.setEncoding('utf8');
+      stream.on('data', (chunk) => {
+        buf += chunk;
+        let i;
+        while ((i = buf.indexOf('\n')) >= 0) {
+          report(stripAnsi(buf.slice(0, i)));
+          buf = buf.slice(i + 1);
+        }
+      });
+      return () => report(stripAnsi(buf));
+    });
     child.on('error', (err) => reject(err));
     child.on('close', (code) => {
+      readers.forEach((flush) => flush());
       if (code === 0) resolve();
-      else reject(new Error('Proceso terminó con código ' + code));
+      else reject(new Error(diagnostic || 'Proceso terminó con código ' + code));
     });
   });
 }
@@ -434,6 +713,7 @@ function crearSeguimiento(desde, hasta, total) {
     }
     sendSetup({
       phase: 'setup',
+      step: 1,
       title: 'Preparando el cerebro',
       detail: detalle || 'Instalando dependencias…',
       percent: estado.percent,
@@ -482,12 +762,54 @@ function crearSeguimiento(desde, hasta, total) {
   };
 }
 
+// requirements-extras.txt, paquete a paquete. Nada de esto es imprescindible:
+// si uno no tiene rueda para el Python de este equipo, se pierde y se sigue.
+async function instalaExtrasOpcionales(seg, hasLocal, wheelhouse) {
+  const extras = path.join(BRAIN_DIR, 'requirements-extras.txt');
+  if (!fs.existsSync(extras)) return;
+  const paquetes = fs.readFileSync(extras, 'utf8')
+    .split(/\r?\n/)
+    .map((l) => l.trim())
+    // Se quitan las condiciones de entorno (los ";" de sys_platform): pip las
+    // respeta solo, y aquí se instalan de uno en uno sin saber el SO.
+    .filter((l) => l && !l.startsWith('#') && !l.includes(';'))
+    .map((l) => l.split('#')[0].trim())
+    .filter(Boolean);
+  if (!paquetes.length) return;
+
+  const faltan = [];
+  for (const paquete of paquetes) {
+    const args = hasLocal
+      ? ['-m', 'pip', 'install', '--no-index', '--find-links', wheelhouse, paquete, '--no-input']
+      : ['-m', 'pip', 'install', paquete, '--no-input'];
+    try {
+      await runCmd(venvPy(), args, { onLine: (line) => seg.linea(line) });
+    } catch (err) {
+      // Con red, un fallo aqui casi siempre es "no hay rueda para este Python".
+      faltan.push(paquete.split(/[<>=!~ ]/)[0]);
+      console.warn('[JARVIS] Acelerador opcional no instalado:', paquete, '-', err && err.message);
+    }
+  }
+  if (faltan.length) {
+    // No es un error: son mejoras de rendimiento, no dependencias.
+    seg.linea(`Opcionales sin rueda para tu Python: ${faltan.join(', ')}. Da igual.`);
+  }
+}
+
 async function runSetup() {
-  sendSetup({ phase: 'setup', title: 'Preparando el cerebro', detail: 'Buscando Python…', percent: 2 });
+  // No es lo mismo la primera vez que otra. Si ya habia venv y el sello dice
+  // otra version, esto es una actualizacion: decirlo evita que el usuario
+  // piense que se ha roto algo al ver la pantalla de carga.
+  const esReparacion = !!readInstallState().version;
+  const primerPaso = esReparacion
+    ? { title: 'Actualizando', detail: 'JARVIS se ha actualizado; preparo su cerebro…' }
+    : { title: 'Preparando el cerebro', detail: 'Buscando Python…' };
+  sendSetup({ phase: 'setup', step: 0, ...primerPaso, percent: 2 });
   const python = findPython();
   if (!python) {
     sendSetup({
       phase: 'error',
+      step: 0,
       title: 'Python no encontrado',
       detail: 'JARVIS necesita Python 3.11/3.12 para preparar su cerebro. Instálalo desde python.org y vuelve a intentarlo.',
       percent: 0,
@@ -497,14 +819,16 @@ async function runSetup() {
 
   try {
     // 1. venv (en un directorio persistente del usuario, no en la instalación)
-    if (!fs.existsSync(venvPy())) {
-      fs.rmSync(venvDir(), { recursive: true, force: true });
+    if (!venvUsable()) {
+      if (fs.existsSync(venvDir())) {
+        fs.renameSync(venvDir(), venvDir() + '.backup-' + crypto.randomUUID());
+      }
       fs.mkdirSync(brainDataDir(), { recursive: true });
-      sendSetup({ phase: 'setup', title: 'Preparando el cerebro', detail: 'Creando entorno virtual…', percent: 6 });
+      sendSetup({ phase: 'setup', step: 0, title: 'Preparando el cerebro', detail: 'Creando entorno virtual…', percent: 6 });
       await runCmd(python, ['-m', 'venv', venvDir()]);
-      sendSetup({ phase: 'setup', title: 'Preparando el cerebro', detail: 'Entorno virtual listo.', percent: 10 });
+      sendSetup({ phase: 'setup', step: 0, title: 'Preparando el cerebro', detail: 'Entorno virtual listo.', percent: 10 });
     } else {
-      sendSetup({ phase: 'setup', title: 'Preparando el cerebro', detail: 'Entorno virtual ya existe.', percent: 10 });
+      sendSetup({ phase: 'setup', step: 0, title: 'Preparando el cerebro', detail: 'Entorno virtual ya existe.', percent: 10 });
     }
 
     // 2. dependencias (pip conserva su caché entre arranques; no actualizarlo cada vez).
@@ -534,7 +858,7 @@ async function runSetup() {
       : total;
     const seg = crearSeguimiento(16, 90, Math.max(piezas, total));
     sendSetup({
-      phase: 'setup', title: 'Preparando el cerebro',
+      phase: 'setup', step: 1, title: esReparacion ? 'Actualizando' : 'Preparando el cerebro',
       detail: hasLocal
         ? 'Instalando dependencias incluidas (sin internet)…'
         : 'Descargando dependencias (la primera vez tarda unos minutos)…',
@@ -558,38 +882,73 @@ async function runSetup() {
     } finally {
       clearInterval(tic);
     }
-    sendSetup({ phase: 'setup', title: 'Preparando el cerebro', detail: 'Dependencias instaladas.', percent: 90 });
+    sendSetup({ phase: 'setup', step: 1, title: esReparacion ? 'Actualizando' : 'Preparando el cerebro', detail: 'Dependencias instaladas.', percent: 90 });
 
-    // 3. .env y recursos
+    // 2b. Los aceleradores, uno a uno y sin que un fallo pare nada.
+    //     Van aparte del grupo obligatorio a propósito: dentro, un solo paquete
+    //     sin rueda para tu Python (PyYAML, tipicamente) tumbaba el servidor
+    //     entero. Aquí, como mucho, se pierde un acelerador.
+    await instalaExtrasOpcionales(seg, hasLocal, wheelhouse);
+
+    // 3. Configuracion. Solo se pide si de verdad no hay ninguna clave: en una
+    //    actualizacion se conserva la que ya estaba y no se molesta al usuario.
+    if (!hasAnyApiKey()) {
+      sendSetup({
+        phase: 'config',
+        step: 2,
+        title: 'Configuración',
+        detail: 'Conecta JARVIS con tu proveedor de IA.',
+        percent: 92,
+      });
+      await esperarConfiguracion();
+    }
+
+    // 4. .env y recursos
     writeEnvFromExample();
-    sendSetup({ phase: 'setup', title: 'Preparando el cerebro', detail: 'Generando recursos…', percent: 94 });
+    sendSetup({ phase: 'setup', step: 2, title: 'Configuración', detail: 'Generando recursos…', percent: 94 });
     try {
       await runCmd(venvPy(), ['-c', 'import scripts.make_assets; scripts.make_assets.main()'], { onLine: () => {} });
     } catch { /* no crítico */ }
 
     try { fs.writeFileSync(VENV_OK(), currentHash); } catch { /* noop */ }
-    sendSetup({ phase: 'done', title: 'Cerebro listo', detail: 'Arrancando JARVIS…', percent: 100 });
+    writeInstallState();
+    sendSetup({
+      phase: 'done',
+      step: 3,
+      title: 'Primer arranque',
+      detail: 'Todo listo. Abriendo JARVIS…',
+      percent: 100,
+    });
+    // Se deja que el HUD arranque detras, pero la ventana del instalador no se
+    // cierra sola: el usuario pulsa "Abrir JARVIS" cuando ha leido el resumen.
+    // Si no lo hace, se cierra igualmente pasados unos segundos.
+    const done = setupResolve;
+    setupResolve = null;
+    if (done) done();
     setTimeout(() => {
       if (splashWindow && !splashWindow.isDestroyed()) splashWindow.close();
       splashWindow = null;
-      const done = setupResolve;
-      setupResolve = null;
-      if (done) done();
-    }, 700);
+    }, 30000);
   } catch (err) {
     sendSetup({
       phase: 'error',
+      step: setupProgressState && Number.isInteger(setupProgressState.step)
+        ? setupProgressState.step
+        : 0,
       title: 'No pude preparar el cerebro',
       detail: String((err && err.message) || err).slice(0, 260),
-      percent: 0,
+      percent: setupProgressState?.percent ?? 0,
     });
   }
 }
 
 // Punto de entrada: asegura el venv, mostrando la pantalla de carga si hace falta.
+// Se dispara tambien cuando la app se ha actualizado a una version nueva: las
+// dependencias del cerebro pueden haber cambiado y hay que reinstalarlas, o
+// queda una app nueva con un cerebro viejo.
 function ensureBrainEnv() {
   return new Promise((resolve) => {
-    if (venvReady()) return resolve();
+    if (venvReady() && versionAlDia()) return resolve();
     setupResolve = resolve;
     createSplash();
     runSetup();
@@ -614,7 +973,8 @@ function createHud() {
     icon: path.join(ASSETS_DIR, process.platform === 'win32' ? 'icon.ico' : 'icon.png'),
     show: false,
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+      preload: path.join(__dirname, 'preload.generado.js'),
+      additionalArguments: [`--jarvis-role=hud`],
       contextIsolation: true,
       nodeIntegration: false,
     },
@@ -622,7 +982,9 @@ function createHud() {
   hudWindow.loadFile(path.join(__dirname, 'ui', 'index.html'));
   hudWindow.removeMenu();
   hudWindow.once('ready-to-show', () => hudWindow.show());
-  hudWindow.on('closed', () => { hudWindow = null; });
+  hudWindow.on('hide', stopDesktopHand);
+  hudWindow.on('minimize', stopDesktopHand);
+  hudWindow.on('closed', () => { hudWindow = null; stopDesktopHand(); });
   let hudRecreates = 0;
   hudWindow.webContents.on('render-process-gone', (_e, details) => {
     console.error('[JARVIS] HUD murió (' + (details.reason || 'unknown') + ').');
@@ -673,9 +1035,9 @@ function forceOrbRender() {
 function toggleNotch() {
   if (!notchWindow || notchWindow.isDestroyed()) return;
   if (notchWindow.isVisible()) {
-    notchWindow.hide();
+    hideNotch();
   } else {
-    notchWindow.showInactive();
+    showNotch();
   }
 }
 
@@ -691,28 +1053,21 @@ function restoreMain() {
 }
 
 // Coucou mantiene la ventana fija en el panel (720x320), pegada al techo del
-  // monitor y centrada en horizontal. Al plegarse no cambia de tamano: lo unico
-  // que se mueve es la region de entrada. Asi que se dimensiona una vez aqui.
-  function notchBounds(expanded) {
-    const { bounds } = screen.getPrimaryDisplay();
-    // Keep a fixed panel origin: renderer geometry and global pointer positions
-    // must be translated using the same window bounds in compact and open modes.
-    void expanded;
-    return {
-      x: bounds.x + Math.round((bounds.width - COUCOU_PANEL_W) / 2),
-      y: bounds.y,
-      width: COUCOU_PANEL_W,
-      height: COUCOU_VENTANA_H,
-    };
-  }
+// monitor. La geometría del renderer usa el mismo origen al abrir y plegar.
+function notchBounds() {
+  const { bounds } = screen.getPrimaryDisplay();
+  return {
+    x: bounds.x + Math.round((bounds.width - COUCOU_PANEL_W) / 2),
+    y: bounds.y,
+    width: COUCOU_PANEL_W,
+    height: COUCOU_PANEL_H,
+  };
+}
 
 function updateNotchPanelBounds() {
   if (!notchWindow || notchWindow.isDestroyed()) return;
-  const { bounds } = screen.getPrimaryDisplay();
   try {
-    notchWindow.setBounds({ x: bounds.x + Math.round((bounds.width - COUCOU_PANEL_W) / 2),
-      y: bounds.y, width: COUCOU_PANEL_W, height: COUCOU_VENTANA_H });
-    if (coucouColapsada) aplicaRegionEntrada();
+    notchWindow.setBounds(notchBounds());
   } catch { /* window may close during a display change */ }
 }
 
@@ -720,7 +1075,6 @@ function resetNotchRendererState() {
   coucouRect = null;
   coucouColapsada = false;
   notchExpanded = false;
-  notchHovered = false;
 }
 
 function handleIslandShortcut(config) {
@@ -769,78 +1123,43 @@ ipcMain.handle('notch:get-conversation', (event, limit = 100) => {
   catch (error) { console.error('[JARVIS] No pude leer el historial:', error.message); return []; }
 });
 
-function setNotchShape(expanded) {
-  if (!notchWindow || notchWindow.isDestroyed() || process.platform !== 'win32') return;
+function notchPointInside(point) {
+  if (!notchWindow || notchWindow.isDestroyed()) return false;
   const bounds = notchWindow.getBounds();
-  const width = expanded ? COUCOU_PANEL_W : 288;
-  const height = Math.max(1, bounds.height);
-  const radius = expanded ? 22 : 14;
-  try {
-    notchWindow.setShape(roundedRectRows(width, height, radius,
-      Math.round((bounds.width - width) / 2), 0));
-  } catch (error) {
-    console.warn('[JARVIS] No pude redondear el Notch nativo:', error.message);
+  const local = { x: point.x - bounds.x, y: point.y - bounds.y };
+  if (coucouColapsada) {
+    const wakeX = Math.round((bounds.width - COUCOU_STRIP_W) / 2);
+    return local.x >= wakeX && local.x < wakeX + COUCOU_STRIP_W && local.y >= 0 && local.y < COUCOU_STRIP_H;
   }
+  if (coucouRect) {
+    const r = coucouRect;
+    return local.x >= r.x && local.x < r.x + r.w && local.y >= r.y && local.y < r.y + r.h;
+  }
+  return notchHitTest(local, { x: 0, y: 0, width: bounds.width, height: bounds.height });
 }
 
-function notchPointInside(point) {
-      if (!notchWindow || notchWindow.isDestroyed()) return false;
+// Windows recorta también el dibujo con setShape. La entrada se controla
+// mediante la posición del puntero para conservar la transparencia.
+function watchNotchPointer() {
+  if (notchPointerTimer) return;
+  let previo = null;
+  notchPointerTimer = setInterval(() => {
+    if (!notchWindow || notchWindow.isDestroyed() || !notchWindow.isVisible()) {
+      previo = null;
+      return;
+    }
+    const cursor = screen.getCursorScreenPoint();
+    const dentro = notchPointInside(cursor);
+    if (dentro === previo) return;
+    previo = dentro;
+    try {
+      notchWindow.setIgnoreMouseEvents(!dentro, { forward: true });
       const bounds = notchWindow.getBounds();
-      const local = { x: point.x - bounds.x, y: point.y - bounds.y };
-      if (coucouColapsada) {
-        const wakeX = Math.round((bounds.width - COUCOU_STRIP_W) / 2);
-        return local.x >= wakeX && local.x < wakeX + COUCOU_STRIP_W && local.y >= 0 && local.y < COUCOU_STRIP_H;
-      }
-      if (coucouRect) {
-        const r = coucouRect;
-        return local.x >= r.x && local.x < r.x + r.w && local.y >= r.y && local.y < r.y + r.h;
-      }
-      return notchHitTest(local, { x: 0, y: 0, width: bounds.width, height: bounds.height });
-    }
-
-    // ¿El puntero está sobre la isla? El rectángulo lo manda el renderer.
-    function punteroSobreElNotch() {
-      if (!notchWindow || notchWindow.isDestroyed()) return false;
-      return notchPointInside(screen.getCursorScreenPoint());
-    }
-
-// El raton lo vigila el proceso principal, pero la maquina de estados es
-    // del renderer (como en Coucou, donde lo lleva Rust): aqui solo se decide
-    // si el raton atraviesa la ventana. El renderer recibe los eventos igual
-    // porque se pide 'forward' al activar el modo transparente.
-    function watchNotchPointer() {
-      if (notchPointerTimer) return;
-      let atras = null;
-      notchPointerTimer = setInterval(() => {
-        if (!notchWindow || notchWindow.isDestroyed()) { atras = null; return; }
-        if (!notchWindow.isVisible()) { atras = null; return; }
-        const dentro = punteroSobreElNotch();
-        if (dentro === atras) return;
-        atras = dentro;
-        try {
-          notchWindow.setIgnoreMouseEvents(!dentro, { forward: true });
-          const bounds = notchWindow.getBounds();
-          const cursor = screen.getCursorScreenPoint();
-          notifyNotch(dentro ? 'notch:hover-open' : 'notch:hover-out', {
-            x: cursor.x - bounds.x, y: cursor.y - bounds.y, inside: dentro,
-          });
-        } catch (err) { /* la ventana pudo cerrarse */ }
-      }, 100);
-    }
-
-// Recoge el island a la capsula. Lo hace el proceso principal porque es quien
-// sabe de verdad donde esta el raton; el renderer solo pinta.
-function encogeElNotch() {
-  if (!notchWindow || notchWindow.isDestroyed() || !notchExpanded) return;
-  notchExpanded = false;
-  try {
-    notchWindow.webContents.send('notch:reset');
-    notchWindow.setBounds(notchBounds(false));
-    setNotchShape(false);
-    notchWindow.setIgnoreMouseEvents(true, { forward: true });
-  } catch (err) {
-    console.error('[JARVIS] No pude encoger el Notch:', err.message);
-  }
+      notifyNotch(dentro ? 'notch:hover-open' : 'notch:hover-out', {
+        x: cursor.x - bounds.x, y: cursor.y - bounds.y, inside: dentro,
+      });
+    } catch { /* la ventana pudo cerrarse */ }
+  }, 32);
 }
 
 // ── Constantes de la isla de Coucou ─────────────────────────────────────────
@@ -854,10 +1173,8 @@ const COUCOU_PANEL_H = 320;
 const MOCHI_SOBRESALTO = 44;
 // La ventana se queda como estaba: 720x320 pegada al techo, como Coucou. Lo
 // que sobresalga por arriba lo ajusta la pagina, no la ventana.
-const COUCOU_VENTANA_H = COUCOU_PANEL_H;
 const COUCOU_STRIP_W = 240;
 const COUCOU_STRIP_H = 6;
-const HIT_MARGIN = 14;
 let coucouRect = null;
 let coucouColapsada = false;
 function createNotch(expandOnReady = false) {
@@ -869,8 +1186,9 @@ function createNotch(expandOnReady = false) {
   try {
     const win = new BrowserWindow({
       // Coucou abre la ventana con el panel entero (720x320) y luego la isla
-        // empuja su rectangulo real; asi no hay un destello de ventana corta.
-        ...notchBounds(true),
+      // empuja su rectángulo real.
+      ...notchBounds(),
+      show: false,
       frame: false,
       transparent: true,
       backgroundColor: '#00000000',
@@ -884,17 +1202,16 @@ function createNotch(expandOnReady = false) {
       hasShadow: false,
       title: 'JARVIS Notch',
       webPreferences: {
-        preload: path.join(__dirname, 'preload.js'),
+        preload: path.join(__dirname, 'preload.generado.js'),
+        additionalArguments: ['--jarvis-role=notch'],
         contextIsolation: true,
         nodeIntegration: false,
       },
     });
     notchWindow = win;
     try { win.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true }); } catch { /* plataforma */ }
-    win.loadFile(path.join(__dirname, 'ui', 'notch', 'index.html'));
     win.once('ready-to-show', () => {
       if (notchWindow !== win || win.isDestroyed()) return;
-      setNotchShape(false);
       win.setIgnoreMouseEvents(true, { forward: true });
       win.showInactive();
       watchNotchPointer();
@@ -903,8 +1220,13 @@ function createNotch(expandOnReady = false) {
     win.on('closed', () => {
       if (notchWindow !== win) return;
       notchWindow = null;
-      notchExpanded = false;
-      notchHovered = false;
+      resetNotchRendererState();
+      clearInterval(notchPointerTimer);
+      notchPointerTimer = null;
+    });
+    win.loadFile(path.join(__dirname, 'ui', 'notch', 'index.html')).catch((error) => {
+      console.error('[JARVIS] No pude cargar el Notch:', error.message);
+      if (!win.isDestroyed()) win.destroy();
     });
   } catch (err) {
     console.error('[JARVIS] No pude crear el Notch:', err.message);
@@ -915,7 +1237,8 @@ function createNotch(expandOnReady = false) {
 function hideNotch() {
   notchHidden = true;
   notchExpanded = false;
-  notchHovered = false;
+  clearInterval(notchPointerTimer);
+  notchPointerTimer = null;
   if (notchWindow && !notchWindow.isDestroyed()) {
     // Aviso al renderer: al ocultarse tiene que soltar sus temporizadores y
     // parar la animacion. El notch espera este evento y antes no le llegaba,
@@ -931,11 +1254,10 @@ function showNotch(expand = false) {
     createNotch(expand);
     return !!notchWindow;
   }
-  notchExpanded = false;
-  notchHovered = false;
-  notchWindow.setBounds(notchBounds(false));
+  notchWindow.setBounds(notchBounds());
+  clearInterval(notchPointerTimer);
+  notchPointerTimer = null;
   resetNotchRendererState();
-  setNotchShape(false);
   notchWindow.setIgnoreMouseEvents(true, { forward: true });
   notchWindow.showInactive();
   // Si venia oculto, el renderer se enteraba y aqui se le avisa de que vuelve.
@@ -966,11 +1288,11 @@ function bootstrapOnce() {
     createNotch();
     return ensureBrainEnv();
   }).then((needsBrainSetup) => {
-    if (!hasAnyApiKey() && !setupWizardSkipped()) {
+    if (!hasAnyApiKey() && !setupWizardSkipped() && !wizardPostpuesto) {
       createWizard();
       return;
     }
-    if (!needsBrainSetup || hasAnyApiKey() || setupWizardSkipped()) {
+    if (!needsBrainSetup || hasAnyApiKey() || setupWizardSkipped() || wizardPostpuesto) {
       createHud();
       startBrain();
       waitBrainThenBridge();
@@ -992,7 +1314,8 @@ function createWizard() {
     icon: path.join(ASSETS_DIR, 'icon.png'),
     skipTaskbar: true,
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+      preload: path.join(__dirname, 'preload.generado.js'),
+      additionalArguments: [`--jarvis-role=wizard`],
       contextIsolation: true,
       nodeIntegration: false,
       allowScriptsToClose: true,
@@ -1014,30 +1337,46 @@ function createWizard() {
 function createSplash() {
   if (splashWindow) return;
   const { workArea } = require('electron').screen.getPrimaryDisplay();
-  const W = 520;
-  const H = 420;
+  // El panel nuevo es de dos columnas (orbe + pasos). Se deja un poco de aire
+  // respecto al area de trabajo para que quepa tambien en portatiles de 768 px.
+  // 960 es el minimo real del diseno de dos columnas: por debajo, la consulta
+  // de medios lo pasa a una sola columna y el panel de pasos se queda sin
+  // altura. Con 960x600 entra en cualquier portatil.
+  const W = Math.min(1120, Math.max(960, workArea.width - 80));
+  const H = Math.min(720, Math.max(600, workArea.height - 80));
   splashWindow = new BrowserWindow({
     width: W,
     height: H,
+    minWidth: 960,
+    minHeight: 600,
     x: workArea.x + Math.round((workArea.width - W) / 2),
     y: workArea.y + Math.round((workArea.height - H) / 2),
     frame: false,
-    resizable: false,
+    resizable: true,
     alwaysOnTop: true,
-    backgroundColor: '#050200',
+    backgroundColor: '#04090f',
     icon: path.join(ASSETS_DIR, 'icon.png'),
-    skipTaskbar: true,
     show: false,
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+      preload: path.join(__dirname, 'preload.generado.js'),
+      additionalArguments: [`--jarvis-role=splash`],
       contextIsolation: true,
       nodeIntegration: false,
       allowScriptsToClose: true,
     },
   });
   splashWindow.loadFile(path.join(__dirname, 'splash', 'index.html'));
+  splashWindow.webContents.on('did-finish-load', () => {
+    if (setupProgressState && splashWindow && !splashWindow.isDestroyed()) {
+      splashWindow.webContents.send('setup:progress', setupProgressState);
+    }
+  });
   splashWindow.once('ready-to-show', () => splashWindow.show());
-  splashWindow.on('closed', () => { splashWindow = null; });
+  splashWindow.on('closed', () => {
+    splashWindow = null;
+    // Si estaba esperando la configuracion, que runSetup no se quede colgado.
+    resolverConfiguracion();
+  });
 }
 
 // ------------------------------------------------------------------ //
@@ -1070,7 +1409,8 @@ function createOverlay() {
     icon: path.join(ASSETS_DIR, 'icon.png'),
     show: false,
     webPreferences: {
-      preload: path.join(__dirname, 'preload.js'),
+      preload: path.join(__dirname, 'preload.generado.js'),
+      additionalArguments: [`--jarvis-role=overlay`],
       contextIsolation: true,
       nodeIntegration: false,
       webSecurity: false,
@@ -1082,6 +1422,9 @@ function createOverlay() {
     overlayWindow = null;
     overlayCreating = false;
     stopPerfPolling();
+  });
+  overlayWindow.on('show', () => {
+    overlayWindow.webContents.send('overlay:boot');
   });
   overlayWindow.once('ready-to-show', () => {
     overlayCreating = false;
@@ -1137,6 +1480,7 @@ function toggleOverlay() {
 
 function registerOverlayHotkey() {
     if (process.platform !== 'win32') return;
+    globalShortcut.register('Control+Alt+Shift+G', stopDesktopHand);
     const ok = globalShortcut.register('Super+J', toggleOverlay);
     console.log('[JARVIS] Atajo Win+J ' + (ok ? 'registrado.' : 'NO se pudo registrar.'));
 
@@ -1174,6 +1518,39 @@ function getOverlayBackend() {
 }
 
 function listApps() { return getOverlayBackend().listApps(); }
+
+const quickAppIcons = new WeakMap();
+
+async function windowsAppIcon(entry) {
+  let target = entry.target;
+  if ((!target || target === entry.path) && path.extname(entry.path).toLowerCase() === '.lnk') {
+    try { target = shell.readShortcutLink(entry.path).target; } catch { /* acceso directo sin destino */ }
+  }
+
+  for (const file of new Set([target, entry.path])) {
+    if (!file || !path.isAbsolute(file)) continue;
+    try {
+      const icon = await app.getFileIcon(file, { size: 'normal' });
+      if (!icon.isEmpty()) return icon.toDataURL();
+    } catch { /* el destino pudo haberse movido o desinstalado */ }
+  }
+  return '';
+}
+
+function listQuickApps() {
+  const entries = listApps();
+  if (process.platform !== 'win32') return entries;
+  if (!quickAppIcons.has(entries)) {
+    const withIcons = Promise.all(entries.map(async (entry) => {
+      if (entry.icon || entry.type !== 'app') return entry;
+      const icon = await windowsAppIcon(entry);
+      return icon ? { ...entry, icon } : entry;
+    }));
+    quickAppIcons.set(entries, withIcons);
+  }
+  return quickAppIcons.get(entries);
+}
+
 function recentFiles() { return getOverlayBackend().recentFiles(); }
 function listDir(dir) { return getOverlayBackend().listDir(dir || null); }
 
@@ -1377,6 +1754,7 @@ function trayIconPath() {
 }
 
 function createTray() {
+  if (tray && !tray.isDestroyed()) return tray;
   const iconPath = trayIconPath();
   try {
     const img = fs.existsSync(iconPath) ? iconPath : emptyIcon();
@@ -1385,9 +1763,11 @@ function createTray() {
     const platformName = process.platform === 'darwin' ? 'macOS' : process.platform === 'win32' ? 'Windows' : 'Linux';
     const menu = Menu.buildFromTemplate([
       { label: 'Mostrar JARVIS', click: () => restoreMain() },
+      { label: 'Centro de mando', click: () => shell.openExternal('http://127.0.0.1:8000/live') },
       { label: 'Abrir / cerrar la isla', click: () => toggleNotch() },
       { type: 'separator' },
-      { label: 'Reiniciar cerebro', click: () => { brainProcess = null; startBrain(); } },
+      { label: 'Reiniciar cerebro', click: () => restartBrain() },
+      { label: 'Reparar instalación', click: () => repararInstalacion() },
       { label: 'Abrir carpeta del proyecto', click: () => shell.openPath(ROOT_DIR) },
       { label: `Iniciar con ${platformName}`, type: 'checkbox', checked: isAutostartOn(),
         click: (item) => { if (!setAutostart(item.checked)) item.checked = !item.checked; } },
@@ -1466,10 +1846,7 @@ app.whenReady().then(() => {
   // El notch se recoloca al cambiar resolucion o escala. Va aqui porque
   // 'screen' no existe hasta que la app esta lista.
   screen.on('display-metrics-changed', () => {
-    if (notchWindow && !notchWindow.isDestroyed()) {
-      updateNotchPanelBounds();
-      setNotchShape(notchExpanded);
-    }
+    updateNotchPanelBounds();
   });
   allowLocalCameraRequests();
   Menu.setApplicationMenu(null);
@@ -1503,10 +1880,11 @@ app.on('gpu-process-crashed', (_e, killed) => {
 });
 
 app.on('before-quit', () => {
+  stopDesktopHand();
   waQuitting = true;
   try { if (waBridgeTimer) clearTimeout(waBridgeTimer); } catch { /* ignore */ }
   try { if (waBridgeProc) waBridgeProc.kill(); } catch { /* ignore */ }
-  try { if (brainProcess) brainProcess.kill(); } catch { /* ignore */ }
+  stopBrain();
   try { if (notchPointerTimer) clearInterval(notchPointerTimer); } catch { /* ignore */ }
   try { if (db) db.close(); } catch { /* ignore */ }
 });
@@ -1551,16 +1929,18 @@ ipcMain.handle('window:toggleFullscreen', () => {
 
 ipcMain.handle('window:restore', () => restoreMain());
 
-ipcMain.handle('notch:set-expanded', (event, expanded, contentHeight) => {
+// El token, para los renderers que abren su propio WebSocket (el HUD, el orbe
+// de la pizarra, el puente de Coucou). Se devuelve ya esperando a que exista,
+// que si no el primer arranque lo recibia vacio y el WebSocket se rechazaba.
+ipcMain.handle('jarvis:token', async () => (await esperarToken()) || '');
+ipcMain.handle('jarvis:token-query', async () => {
+  const t = await esperarToken();
+  return t ? `?token=${encodeURIComponent(t)}` : '';
+});
+
+ipcMain.handle('notch:set-expanded', (event, expanded) => {
   if (!isNotchSender(event) || !notchWindow.isVisible()) return false;
   notchExpanded = !!expanded;
-  if (notchExpanded && Number.isFinite(Number(contentHeight))) notchContentHeight = Math.max(120, Math.min(Number(contentHeight), 900));
-  updateNotchPanelBounds();
-  if (process.platform === 'win32') aplicaRegionEntrada();
-  else setNotchShape(notchExpanded);
-  notchWindow.setAlwaysOnTop(true);
-  notchWindow.setIgnoreMouseEvents(!notchExpanded, notchExpanded ? undefined : { forward: true });
-  if (!notchExpanded) notchHovered = false;
   return true;
 });
 
@@ -1577,7 +1957,8 @@ ipcMain.handle('notch:main', (event) => {
 });
 
 ipcMain.handle('notch:restore', (event) => {
-  if (!notchWindow || event.sender !== notchWindow.webContents) return false;
+  if (!isNotchSender(event)) return false;
+  if (notchExpanded && notchWindow.isVisible()) return true;
   return showNotch(true);
 });
 
@@ -1590,6 +1971,13 @@ ipcMain.handle('notch:toggle', () => {
 ipcMain.handle('notch:open', (event) => {
   if (!notchWindow || event.sender !== notchWindow.webContents || notchWindow.isDestroyed()) return false;
   return showNotch(true);
+});
+
+ipcMain.handle('notch:open-board', (event) => {
+  if (process.platform !== 'win32' || !isNotchSender(event)
+      || event.senderFrame !== notchWindow.webContents.mainFrame) return false;
+  showOverlayNow();
+  return true;
 });
 
 ipcMain.handle('notch:external', (event, rawUrl) => {
@@ -1623,6 +2011,48 @@ ipcMain.handle('setup:retry', () => {
   return true;
 });
 
+// La configuracion se pide desde la propia ventana del instalador. Solo esa
+// ventana puede escribir claves por aqui.
+ipcMain.handle('setup:save-config', (event, payload) => {
+  if (!splashWindow || event.sender !== splashWindow.webContents) {
+    return { ok: false, error: 'ventana no autorizada' };
+  }
+  try {
+    guardarClaves((payload && payload.keys) || {});
+    if (!hasAnyApiKey()) markSetupWizardSkipped();
+    aplicarAutoInicio(!!(payload && payload.autoStart));
+    resolverConfiguracion();
+    return { ok: true, hasKeys: hasAnyApiKey() };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+ipcMain.handle('setup:skip-config', (event, payload) => {
+  if (!splashWindow || event.sender !== splashWindow.webContents) {
+    return { ok: false, error: 'ventana no autorizada' };
+  }
+  try {
+    // No se marca como omitido para siempre: solo se salta el asistente en
+    // este arranque, para que no aparezca encima del HUD recien instalado.
+    wizardPostpuesto = true;
+    aplicarAutoInicio(!!(payload && payload.autoStart));
+    resolverConfiguracion();
+    return { ok: true };
+  } catch (err) {
+    return { ok: false, error: String((err && err.message) || err) };
+  }
+});
+
+// "Abrir JARVIS": el HUD ya esta arrancando detras; solo se retira el panel.
+ipcMain.handle('setup:open', (event) => {
+  if (!splashWindow || event.sender !== splashWindow.webContents) return false;
+  const win = splashWindow;
+  splashWindow = null;
+  try { if (!win.isDestroyed()) win.close(); } catch { /* ya cerrada */ }
+  return true;
+});
+
 ipcMain.handle('env:skip-wizard', (event) => {
   if (!wizardWindow || event.sender !== wizardWindow.webContents) return { ok: false };
   try {
@@ -1633,13 +2063,19 @@ ipcMain.handle('env:skip-wizard', (event) => {
   }
 });
 
-ipcMain.handle('env:save', (_e, keys) => {
+// Solo estas tres claves pueden escribir el instalador y el asistente. Antes
+// el canal aceptaba cualquier nombre: una ventana comprometida podia colar
+// variables arbitrarias en el .env que luego lee el brain.
+const CLAVES_INSTALADOR = ['GROQ_API_KEY', 'GEMINI_API_KEY', 'OPENROUTER_API_KEY'];
+
+function guardarClaves(keys) {
   // Copia de seguridad y reescribe .env del brain
   if (fs.existsSync(ENV_FILE)) {
     fs.copyFileSync(ENV_FILE, ENV_FILE + '.bak');
   }
   const env = readEnv();
   for (const [k, v] of Object.entries(keys || {})) {
+    if (!CLAVES_INSTALADOR.includes(k)) continue;
     if (v !== undefined && v !== '') env[k] = String(v).trim();
   }
   const body = Object.entries(env)
@@ -1650,18 +2086,46 @@ ipcMain.handle('env:save', (_e, keys) => {
   persistKeys(env);
   if (hasApiKeyValues(env)) clearSetupWizardSkipped();
   return { ok: true, path: ENV_FILE, hasKeys: hasAnyApiKey() };
-});
+}
 
+function aplicarAutoInicio(activo) {
+  // setLoginItemSettings solo existe en Windows y macOS. En Linux no se toca.
+  if (process.platform === 'linux') return false;
+  try {
+    app.setLoginItemSettings({ openAtLogin: !!activo });
+    return true;
+  } catch (err) {
+    console.warn('[JARVIS] No pude cambiar el arranque automático:', err && err.message);
+    return false;
+  }
+}
+
+ipcMain.handle('env:save', (_e, keys) => guardarClaves(keys));
+
+// env:get se ha ido. Devolvia las tres claves de API de tu cuenta a quien
+// llamara al canal, y no lo hacia NADIE: la unica ventana que lo tenia en el
+// puente era el overlay, que abre paginas web. Si algun dia hace falta para
+// teaching, que sea con algo que no devuelva el secreto entero.
 ipcMain.handle('env:get', () => {
   const env = readEnv();
   return {
-    GROQ_API_KEY: env.GROQ_API_KEY || '',
-    GEMINI_API_KEY: env.GEMINI_API_KEY || '',
-    OPENROUTER_API_KEY: env.OPENROUTER_API_KEY || '',
+    GROQ_API_KEY: env.GROQ_API_KEY ? 'puesta' : '',
+    GEMINI_API_KEY: env.GEMINI_API_KEY ? 'puesta' : '',
+    OPENROUTER_API_KEY: env.OPENROUTER_API_KEY ? 'puesta' : '',
   };
 });
 
-ipcMain.handle('app:quit', () => app.quit());
+// Solo la pantalla de carga puede cerrar la app, y solo desde el proceso
+// principal: el resto de ventanas no lo ven en su puente. Evitar que una
+// pagina cargada en el overlay pueda cerrar JARVIS.
+ipcMain.handle('app:quit', (event) => {
+  if (!splashWindow || event.sender !== splashWindow.webContents) {
+    console.warn('[JARVIS] app:quit desde una ventana que no es la de carga; ignorado.');
+    return false;
+  }
+  app.quit();
+  return true;
+});
 
 // ---- overlay ----
 ipcMain.handle('overlay:close', () => {
@@ -1679,45 +2143,13 @@ ipcMain.handle('overlay:main', () => {
   return true;
 });
 
-ipcMain.handle('overlay:apps', () => listApps());
+ipcMain.handle('overlay:apps', () => listQuickApps());
 ipcMain.handle('overlay:recent', () => recentFiles());
 ipcMain.handle('overlay:dir', (_e, dir) => listDir(dir));
 ipcMain.handle('overlay:open', (_e, item) => { openOverlayItem(item); return true; });
 // ── Puente de Coucou (island real) ──────────────────────────────────────────
-// Coucou no redimensiona la ventana al plegar la isla: la ventana se queda
-// siempre en PANEL (720x320) pegada al techo del monitor y lo unico que cambia
-// es la region de entrada, que sigue al rectangulo que empuja la isla mas un
-// margen de 14 px (island.rs: refresh_click_through + HIT_MARGIN).
-
-function panelCentrado() {
-  const { bounds } = screen.getPrimaryDisplay();
-  return {
-    x: bounds.x + Math.round((bounds.width - COUCOU_PANEL_W) / 2),
-    y: bounds.y,
-    width: COUCOU_PANEL_W,
-    height: COUCOU_PANEL_H,
-  };
-}
-
-/** Aplica la region de entrada; es lo unico que Rust cambia al plegar. */
-function aplicaRegionEntrada() {
-  if (!notchWindow || notchWindow.isDestroyed() || process.platform !== 'win32') return;
-  let region;
-  if (coucouColapsada) {
-    region = roundedRectRows(COUCOU_STRIP_W, COUCOU_STRIP_H, 0,
-      Math.round((COUCOU_PANEL_W - COUCOU_STRIP_W) / 2), 0);
-  } else if (coucouRect && coucouRect.w > 0) {
-    const x0 = Math.max(0, coucouRect.x - HIT_MARGIN);
-    const y0 = Math.max(0, coucouRect.y - HIT_MARGIN);
-    const x1 = coucouRect.x + coucouRect.w + HIT_MARGIN;
-    const y1 = coucouRect.y + coucouRect.h + HIT_MARGIN;
-    region = roundedRectRows(Math.min(COUCOU_PANEL_W, x1 - x0), y1 - y0, 14,
-      x0, y0);
-  } else {
-    region = [];
-  }
-  try { notchWindow.setShape(region); } catch (err) { /* ventana cerrada */ }
-}
+// La ventana conserva la transparencia en Windows. El rectángulo del
+// renderer solo decide cuándo el puntero atraviesa la ventana.
 
 ipcMain.handle('notch:island-rect', (event, x, y, width, height) => {
   if (!isNotchSender(event)) return false;
@@ -1726,25 +2158,17 @@ ipcMain.handle('notch:island-rect', (event, x, y, width, height) => {
   const [rawX, rawY, rawW, rawH] = values;
   const w = Math.max(0, Math.min(COUCOU_PANEL_W, Math.round(rawW)));
   const h = Math.max(0, Math.min(COUCOU_PANEL_H, Math.round(rawH)));
-  const antes = coucouRect;
   coucouRect = {
     x: Math.max(0, Math.min(COUCOU_PANEL_W - w, Math.round(rawX))),
     y: Math.max(0, Math.min(COUCOU_PANEL_H - h, Math.round(rawY))),
     w, h,
   };
-  // Solo cuando cambia de verdad: setShape en cada fotograma es lo que hacia
-  // que la ventana parpadeara y no llegara a plegarse.
-  if (!antes || antes.x !== coucouRect.x || antes.y !== coucouRect.y ||
-      antes.w !== coucouRect.w || antes.h !== coucouRect.h) {
-    aplicaRegionEntrada();
-  }
   return true;
 });
 
 ipcMain.handle('notch:collapsed', (event, collapsed) => {
   if (!isNotchSender(event)) return false;
   coucouColapsada = !!collapsed;
-  aplicaRegionEntrada();
   return true;
 });
 

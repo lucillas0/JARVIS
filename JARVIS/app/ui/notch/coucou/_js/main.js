@@ -25,8 +25,9 @@ async function main() {
     let historyLoad = Promise.resolve();
     const refreshConversation = () => {
         const revision = ++historyRevision;
-        historyLoad = Promise.resolve(notchApi?.getConversation?.(100)).then((rows) => {
-            if (revision !== historyRevision || !Array.isArray(rows)) return;
+        const foco = State.focusId;
+        historyLoad = Bridge.conversacion(foco).then((rows) => {
+            if (revision !== historyRevision || foco !== State.focusId || !Array.isArray(rows)) return;
             State.chatHistory = rows.map((row, index) => ({ id: row.id || `history-${index}`, role: row.role, content: row.content }))
                 .filter((row) => (row.role === "user" || row.role === "assistant") && row.content);
             State.notify();

@@ -214,7 +214,7 @@ export class UploadCanvas {
     if (f.barAlpha > 0 || f.barReveal > 0) this.drawProgressBar(ctx, f);
     if (f.chooseAlpha > 0) this.drawChoose(ctx, f);
 
-    this.drawMochi(ctx, f);
+    if (!document.documentElement.hasAttribute('data-hide-notch-mascots')) this.drawMochi(ctx, f);
     if (f.fileVisible) this.drawFile(ctx, f);
   }
 

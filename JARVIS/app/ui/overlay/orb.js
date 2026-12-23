@@ -1,28 +1,38 @@
-/* JARVIS en el overlay Win+J: el MISMO orbe que el de la ventana principal.
-   Se renderiza con el mismo pipeline (bloom + aberración cromática) dentro de
-   su propio marco, y se construye capa a capa con la misma secuencia. */
+/* El orbe de Win+J se integra con la retícula mediante un lienzo transparente. */
 import { createOrbScene } from '../ultron-orb.js';
 
 const stage = document.getElementById('orbStage');
-const orb = createOrbScene(stage, { transparent: false, lite: true });
+const orb = createOrbScene(stage, { transparent: true, lite: true });
 orb.setCompact(true);
 orb.setMode('idle');
 orb.setLevel(0);
 
-// El orbe nace oculto y lo construye app.js al mostrar la pizarra, para que
-// la secuencia no se pierda antes de abrirse. Aquí solo se queda disponible.
-// (Antes había un temporizador que lo construía solo a los 3,5 s de cargar la
-// página: como la ventana se reutiliza oculta, el orbe quedaba ya montado y
-// al abrir se veía completo un instante antes de la animación.)
+// El módulo puede cargar después de que ya se haya mostrado la pizarra.
+orb.skipIntro();
 window.__jarvisOrb = orb;
 
 // Conexión independiente al WS del brain (puerto 8000)
 let ws = null;
 let reconnectTimer = null;
 
-function connect() {
+// El brain exige token en el WebSocket (brain/auth.py). En Electron llega por
+// el preload; en el navegador por la variable que inyecta el brain al servir la
+// pagina. Sin los dos, no hay conexion.
+let _q = (typeof window !== 'undefined' && window.JARVIS_TOKEN_URL) || '';
+function conectar() {
   clearTimeout(reconnectTimer);
-  try { ws = new WebSocket('ws://127.0.0.1:8000/ws'); } catch { reconnectTimer = setTimeout(connect, 5000); return; }
+  if (!_q && window.jarvisNet) {
+    window.jarvisNet.query().then((q) => {
+      _q = q || '';
+      abrir();
+    }).catch(() => { reconnectTimer = setTimeout(conectar, 5000); });
+    return;
+  }
+  abrir();
+}
+function abrir() {
+  clearTimeout(reconnectTimer);
+  try { ws = new WebSocket('ws://127.0.0.1:8000/ws' + _q); } catch { reconnectTimer = setTimeout(conectar, 5000); return; }
   ws.onmessage = (e) => {
     let d;
     try { d = JSON.parse(e.data); } catch { return; }
@@ -37,7 +47,7 @@ function connect() {
       orb.setLevel(d.level || 0);
     }
   };
-  ws.onclose = () => { reconnectTimer = setTimeout(connect, 5000); };
+  ws.onclose = () => { reconnectTimer = setTimeout(conectar, 5000); };
   ws.onerror = () => {};
 }
-connect();
+conectar();

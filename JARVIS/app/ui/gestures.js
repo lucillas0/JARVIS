@@ -33,17 +33,117 @@
   const ROTATE_SPEED = 5.0;
   const SMOOTHING = 0.4;
 
-  // Modo «tableta»: la caja de la cámara se comporta como una superficie
-  // táctil. La yema del índice es el puntero y se mueve por toda la pantalla
-  // sin necesidad de pellizcar.
+  // La palma abierta mueve el puntero.
   const PUNTERO_SUAVE = 0.32;
   // Un pellizco rapidito cuenta como toque, y dos seguidos cuentan como clic
   // (como doble toque en una tableta).
   const TOQUE_MS = 280;
   const DOBLE_MS = 520;
+  const FIST_CONFIRM_MS = 85;
+  const AIM_CONFIRM_MS = 100;
+  const AIM_GRACE_MS = 480;
+  const MAX_FRAME_GAP_MS = 220;
+  const CAMERA_STALL_MS = 850;
+  const FRAME_MARGIN = 0.02;
+  const POINTER_MARGIN = FRAME_MARGIN + 0.065;
+  const HAND_GUIDE = {
+    searching: 'Coloca una mano abierta dentro del marco, con buena luz.',
+    far: 'Acerca un poco la mano a la cámara.',
+    edge: 'Aleja o centra la mano. Deja visibles la muñeca y los dedos.',
+    ambiguous: 'Separa las manos o mueve el puntero con una sola.',
+    hand: 'Mano detectada. Abre la palma para mover el puntero.',
+    aiming: 'Mantén la mano abierta dentro del marco.',
+    ready: 'Listo. Cierra el puño para hacer clic.',
+    closing: 'Mantén el puño un instante.',
+    clicked: 'Abre la mano para poder volver a pulsar.',
+    stalled: 'La cámara dejó de enviar imagen. Apaga los gestos y vuelve a activarlos.',
+    error: 'El detector perdió el seguimiento. Esperando recuperar la mano.',
+  };
 
   function dist2d(a, b) {
     return Math.hypot(a.x - b.x, a.y - b.y);
+  }
+
+  function palmCenter(hand) {
+    const anchors = [hand[WRIST], hand[5], hand[MIDDLE_MCP], hand[17]];
+    return {
+      x: anchors.reduce((sum, point) => sum + point.x, 0) / anchors.length,
+      y: anchors.reduce((sum, point) => sum + point.y, 0) / anchors.length,
+    };
+  }
+
+  function palmReach(hand, center) {
+    let left = 0, right = 0, top = 0, bottom = 0;
+    for (const point of hand) {
+      // La imagen está espejada. El lado derecho de la cámara es el izquierdo del puntero.
+      left = Math.max(left, point.x - center.x);
+      right = Math.max(right, center.x - point.x);
+      top = Math.max(top, center.y - point.y);
+      bottom = Math.max(bottom, point.y - center.y);
+    }
+    return {
+      left: 0.5 - left - POINTER_MARGIN,
+      right: 0.5 - right - POINTER_MARGIN,
+      top: 0.5 - top - POINTER_MARGIN,
+      bottom: 0.5 - bottom - POINTER_MARGIN,
+    };
+  }
+
+  function pointerAxis(value, nearReach, farReach, travel, maxReach) {
+    const offset = value - 0.5;
+    const distance = Math.abs(offset);
+    const direction = Math.sign(offset);
+    const centerZone = 0.10;
+    const edge = Math.max(0.13, Math.min(travel / 2, maxReach,
+      (direction < 0 ? nearReach : farReach) ?? maxReach));
+    if (distance >= edge) return direction < 0 ? 0 : 1;
+    if (distance <= centerZone) return 0.5 + offset / travel;
+    // Conserva la ganancia del centro y añade alcance progresivamente
+    // antes de que los dedos o la muñeca salgan del encuadre. Frena al llegar
+    // al borde para que un pequeño movimiento no se salte los botones.
+    const span = edge - centerZone;
+    const t = (distance - centerZone) / span;
+    const from = centerZone / travel;
+    const slope = span / travel;
+    const smooth = from + (0.5 - from) * t * t * (3 - 2 * t)
+      + slope * t * (1 - t) * (1 - 1.55 * t);
+    return 0.5 + direction * smooth;
+  }
+
+  function pointerPosition(point, travel = 1) {
+    const reach = point.reach || {};
+    return {
+      x: pointerAxis(point.x, reach.left, reach.right, travel, 0.24),
+      y: pointerAxis(point.y, reach.top, reach.bottom, travel, 0.27),
+    };
+  }
+
+  function framingProblem(hand, aspect) {
+    if (hand.length !== 21 || hand.some((p) => !Number.isFinite(p?.x) || !Number.isFinite(p?.y))) {
+      return 'searching';
+    }
+    if (hand.some(({ x, y }) => Math.min(x, y, 1 - x, 1 - y) < FRAME_MARGIN)) return 'edge';
+    const wrist = hand[WRIST];
+    const palm = hand[MIDDLE_MCP];
+    const size = Math.hypot((wrist.x - palm.x) * aspect, wrist.y - palm.y);
+    return size < 0.055 ? 'far' : null;
+  }
+
+  function fingerFold(hand, base, size) {
+    const [a, b, c, tip] = hand.slice(base, base + 4);
+    const first = [b.x - a.x, b.y - a.y, (b.z || 0) - (a.z || 0)];
+    const middle = [c.x - b.x, c.y - b.y, (c.z || 0) - (b.z || 0)];
+    const last = [tip.x - c.x, tip.y - c.y, (tip.z || 0) - (c.z || 0)];
+    const alignment = (u, v) => {
+      const length = Math.hypot(...u) * Math.hypot(...v);
+      return length > 1e-10 ? u.reduce((sum, value, i) => sum + value * v[i], 0) / length : null;
+    };
+    const reach = Math.hypot(tip.x - a.x, tip.y - a.y, (tip.z || 0) - (a.z || 0)) / size;
+    const angle = alignment(first, last);
+    if (angle === null) return null;
+    if (reach < 0.88 && (angle < 0.4 || (alignment(first, middle) ?? 1) < 0.4)) return 'folded';
+    if (angle > 0.64 && reach > 0.64) return 'extended';
+    return null;
   }
 
   function resolveVisionGlobal(name) {
@@ -88,7 +188,8 @@
   // primero es barato y evita disparar la escalera del navegador a ciegas.
   async function estadoCerebro() {
     try {
-      const r = await fetch('http://127.0.0.1:8000/api/camara/estado');
+      const r = await fetch('http://127.0.0.1:8000/api/camara/estado',
+        { headers: await cabecerasCerebro() });
       const j = await r.json();
       return j && j.ok ? j.estado : null;
     } catch (e) {
@@ -97,11 +198,41 @@
     }
   }
 
+  // El token lo da el preload (window.jarvisNet). El cerebro lo exige ya en
+  // /api/camara/*: la camara del señor no se abre porque lo pida cualquiera de
+  // la LAN. Si el token no esta (no es Electron), se sigue intentando: el
+  // 401 se ve en el log y no se rompe la interfaz.
+  async function cabecerasCerebro() {
+    try {
+      if (window.jarvisNet && window.jarvisNet.token) {
+        const t = await window.jarvisNet.token();
+        return t ? { 'X-Jarvis-Token': t } : {};
+      }
+    } catch (e) { /* sin token: que lo decida el servidor */ }
+    return {};
+  }
+
   // Fuente alternativa: las fotos las saca el CEREBRO con OpenCV (por
   // DirectShow). En equipos sin Media Foundation el navegador no abre la
   // cámara, pero por esta vía sí. Se intenta primero esta; si el cerebro no
   // contesta, se cae a la cámara del navegador como antes.
   const MJPEG_CEREBRO = 'http://127.0.0.1:8000/api/camara/mjpeg';
+
+  // Este stream va en un <img>/fetch simple: ahi no caben cabeceras, asi que el
+  // token va en la query, que el cerebro acepta justamente para las descargas y
+  // para esto. Se resuelve al empezar, no en cada foto.
+  let _tokenCerebro = '';
+  async function urlMjpeg() {
+    if (!_tokenCerebro) {
+      try {
+        if (window.jarvisNet && window.jarvisNet.token) {
+          _tokenCerebro = (await window.jarvisNet.token()) || '';
+        }
+      } catch (e) { /* sin token: lo dira el servidor */ }
+    }
+    return _tokenCerebro ? MJPEG_CEREBRO + '?token=' + encodeURIComponent(_tokenCerebro)
+      : MJPEG_CEREBRO;
+  }
 
   // El bucle de sondeo se puede cancelar. Antes era un 'while (true)' sin
   // salida: seguía pidiendo fotos para siempre aunque el tracker se apagara, y
@@ -184,7 +315,7 @@
     };
 
     const consumirMJPEG = async () => {
-      const response = await fetch(MJPEG_CEREBRO, {
+      const response = await fetch(await urlMjpeg(), {
         cache: 'no-store', credentials: 'omit', signal: control.abort.signal,
       });
       if (!response.ok || !response.body) {
@@ -304,138 +435,35 @@
     return Promise.race([promesa, plazo]).finally(() => clearTimeout(reloj));
   }
 
-  // ¿De verdad llegan imágenes? Una cámara puede abrirse sin dar error y sin
-  // entregar nada: la de este equipo abría el puerto y devolvía ruido/negro, y
-  // el código lo daba por bueno porque 'no había excepción'. Por eso hay que
-  // MIRAR el fotograma antes de aceptar la cámara.
-  function pareceImagenUtil(video) {
-    try {
-      const c = document.createElement('canvas');
-      c.width = 64; c.height = 48;
-      const ctx = c.getContext('2d', { willReadFrequently: true });
-      if (!ctx) return true;
-      ctx.drawImage(video, 0, 0, c.width, c.height);
-      const d = ctx.getImageData(0, 0, c.width, c.height).data;
-      let suma = 0; let suma2 = 0; let n = 0;
-      for (let i = 0; i < d.length; i += 4) {
-        const g = (d[i] + d[i + 1] + d[i + 2]) / 3;
-        suma += g; suma2 += g * g; n += 1;
-      }
-      const media = suma / n;
-      const desv = Math.sqrt(Math.max(0, suma2 / n - media * media));
-      // Desviación bajísima = imagen plana (negro o un color sólido).
-      // Media casi cero = cámara tapada o apagada.
-      return media > 4 && desv > 6;
-    } catch { return true; } // si no se puede medir, no se bloquea el arranque
-  }
-
-  // Abre la cámara y espera a que traiga fotogramas de verdad. Si tras un
-  // razonable número de intentos sigue sin imagen, se suelta el stream y se
-  // prueba la siguiente forma de pedirla.
-  async function abrirYComprobar(video, cons, etiqueta, alFallar) {
-    let stream = null;
-    try {
-      stream = await conPlazo(navigator.mediaDevices.getUserMedia(cons), 8000, 'camara');
-    } catch (e) {
-      video.srcObject = null;
-      if (typeof alFallar === 'function') alFallar(e);
-      logCam('navegador: ' + etiqueta + ' no abrió ->', describirError(e));
-      return null;
-    }
-    const anterior = video.srcObject;
-    video.srcObject = stream;
-    try { await video.play(); } catch { /* some browsers need muted */ }
-    // Se le da margen: el primer fotograma suele tardar en arrancar.
-    for (let i = 0; i < 14; i += 1) {
-      await _wait(220);
-      if (video.videoWidth > 0 && pareceImagenUtil(video)) {
-        return stream;
-      }
-    }
-    // Abrió pero no entrega imagen usable: fuera.
-    const errorImagen = new Error('abrió pero no entrega imagen (' +
-      video.videoWidth + 'x' + video.videoHeight + ')');
-    if (typeof alFallar === 'function') alFallar(errorImagen);
-    logCam('navegador: ' + etiqueta + ' abrió pero SIN imagen usable (' +
-      video.videoWidth + 'x' + video.videoHeight + ').');
-    try { stream.getTracks().forEach((t) => t.stop()); } catch { /* */ }
-    video.srcObject = anterior;
-    return null;
-  }
-
-  // Abre la cámara probando CADA dispositivo (hay equipos con la cámara
-  // duplicada: una entrada OK y una fantasma; el dispositivo por defecto
-  // puede ser el muerto -> "Could not start video source").
   async function acquireCameraStream(video) {
-    // ORDEN: primero MJPEG del Cerebro (DirectShow); si falla, se prueba la
-    // cámara nativa del navegador con restricciones progresivas.
-    const delCerebro = await acquireBrainStream();
-    if (delCerebro) return delCerebro;
-    const estadoTrasCerebro = await estadoCerebro();
-
-    let lastErr = null;
-    let devs = [];
+    let candidate;
+    let abandoned = false;
     try {
-      devs = await navigator.mediaDevices.enumerateDevices();
-    } catch { /* getUserMedia decidirá */ }
-    const ids = devs.filter((d) => d.kind === 'videoinput')
-      .map((c) => c.deviceId).filter(Boolean);
-
-    // Lo PRIMERO es lo más simple y sin ataduras: 'video: true' y punto. Es
-    // lo que hacen las apps que funcionan (FaceDesk, la de reconocimiento
-    // facial). Pedir deviceId exacto y fps forzados hace que el navegador
-    // negocie un formato que esta cámara no da bien, y el resultado es un
-    // stream que abre pero no trae imagen. Empezar por lo simple evita todo eso.
-    const registrarError = (e) => { lastErr = e; };
-    const primero = await abrirYComprobar(video, { video: true, audio: false }, 'simple', registrarError);
-    if (primero) return primero;
-
-    // Si lo simple no ha servido, ahora sí se prueban variantes, primero sin
-    // deviceId y luego dispositivo por dispositivo.
-    const variantes = [
-      { video: { width: { ideal: 640 }, height: { ideal: 480 } }, audio: false },
-      { video: { frameRate: { ideal: 30 } }, audio: false },
-      { video: { width: { ideal: 320 }, height: { ideal: 240 } }, audio: false },
-    ];
-    for (const cons of variantes) {
-      const s = await abrirYComprobar(video, cons, 'variante', registrarError);
-      if (s) return s;
-    }
-    ids.push(undefined); // dispositivo por defecto, ya explícito
-    for (const id of ids) {
-      const sel = id ? { deviceId: { exact: id } } : {};
-      for (const cons of [
-        { video: { ...sel }, audio: false },
-        { video: (id ? sel : true), audio: false },
-      ]) {
-        const s = await abrirYComprobar(video, cons, 'deviceId', registrarError);
-        if (s) return s;
+      candidate = await conPlazo(
+        navigator.mediaDevices.getUserMedia({
+          video: { width: { ideal: 960 }, height: { ideal: 720 }, frameRate: { ideal: 30 } },
+          audio: false,
+        }).then((stream) => {
+          if (abandoned) stream.getTracks().forEach((track) => track.stop());
+          return stream;
+        }), 5000, 'cámara local');
+      video.srcObject = candidate;
+      void video.play().catch(() => {});
+      for (let attempt = 0; attempt < 30; attempt++) {
+        if (video.readyState >= 2 && video.videoWidth > 0) return candidate;
+        await _wait(50);
       }
+      throw new Error('La cámara local no entregó fotogramas.');
+    } catch (error) {
+      abandoned = true;
+      if (candidate) candidate.getTracks().forEach((track) => track.stop());
+      if (video.srcObject === candidate) video.srcObject = null;
+      if (error.name === 'NotAllowedError') throw error;
+      logCam('cámara local: ' + describirError(error));
+      const fallback = await acquireBrainStream();
+      if (fallback) return fallback;
+      throw new Error('Cámara no disponible: ' + describirError(error));
     }
-
-    // Ni el Cerebro ni el navegador.:
-    const msg = lastErr && lastErr.message ? lastErr.message : lastErr;
-    const denied = lastErr && lastErr.name === 'NotAllowedError';
-    const noDevice = /not found|Requested device/i.test(String(msg));
-    let pista;
-    if (denied) {
-      pista = '— permite la cámara para JARVIS en Configuración > Privacidad > Cámara';
-    } else if (noDevice) {
-      pista = '— no aparece ninguna cámara en el sistema. Conéctala y reintenta';
-    } else if (estadoTrasCerebro && !estadoTrasCerebro.ultimo_error) {
-      // El Cerebro tiene la cámara sana y el navegador no: lo que se lleva el
-      // dispositivo por delante es el servicio de cámara de Windows. Decirlo
-      // claro evita que el señor piense que la cámara está rota.
-      pista = '— el Cerebro SÍ tiene la cámara abierta por '
-        + (estadoTrasCerebro.backend || 'DirectShow')
-        + ', pero el navegador no consigue cogerla: en este equipo el servicio '
-        + 'de cámara de Windows no la comparte. Cierra Zoom/Meet/Teams y reintenta.';
-    } else {
-      pista = '— la cámara se abre pero no entrega imagen (negro o corrupto). '
-        + 'Cierra las apps que la usen y reintenta; si persiste, es la cámara '
-        + 'o su cable, no JARVIS. Pregúntame por el estado y lo compruebo.';
-    }
-    throw new Error('[camara] sin acceso: ' + msg + pista);
   }
 
   function loadMediaPipe() {
@@ -447,7 +475,7 @@
       let lastErr = null;
       for (const url of MP_ESM) {
         try {
-          const ns = await import(/* webpackIgnore: true */ url);
+          const ns = await conPlazo(import(/* webpackIgnore: true */ url), 5000, "MediaPipe");
           if (ns && ns.HandLandmarker && ns.FilesetResolver) {
             _mpNs = ns;
             return;
@@ -473,12 +501,15 @@
       this.stream = null;
       this.rafId = 0;
       this.running = false;
+      this.generation = 0;
       this.lastVideoTime = -1;
+      this.lastFrameAt = null;
+      this.primaryLabel = null;
       this.handStates = new Map();
       this.prevMode = 'idle';
       this.prevSpinGrab = null;
       this.prevZoomDist = null;
-      this.lastStatus = { hands: 0, mode: 'idle' };
+      this.lastStatus = null;
     }
 
     // Espera a que el vídeo de verdad tenga dimensiones. Antes solo se esperaba
@@ -486,8 +517,8 @@
     // arranque pareciera un fallo de cámara. Y si no llegan dimensiones, ahora
     // se avisa: antes se continuaba en silencio y el panel se quedaba en
     // 'Apagada' para siempre sin decir por qué.
-    async _esperarVideoListo(ms = 20000) {
-      try { await this.video.play(); } catch { /* puede pedir gesto: se ignora */ }
+    async _esperarVideoListo(ms = 2500) {
+      void this.video.play().catch(() => {});
       for (let i = 0; i < ms / 100; i += 1) {
         if (this.video.videoWidth > 0 && this.video.videoHeight > 0) return true;
         await _wait(100);
@@ -496,9 +527,17 @@
     }
 
     async start() {
+      const generation = ++this.generation;
       this._stopStream();
+      const biblioteca = loadMediaPipe().then(() => null, (error) => error);
       try {
-        this.stream = await conPlazo(acquireCameraStream(this.video), 90000, 'camara');
+        const stream = await acquireCameraStream(this.video);
+        if (generation !== this.generation) {
+          stream.getTracks().forEach((track) => track.stop());
+          if (this.video.srcObject === stream) this.video.srcObject = null;
+          return;
+        }
+        this.stream = stream;
       } catch (e) {
         stopBrainStream();
         throw e;
@@ -508,6 +547,9 @@
         throw new Error('[camara] el vídeo llega sin fotogramas (imagen vacía)');
       }
 
+      const errorBiblioteca = await biblioteca;
+      if (generation !== this.generation) return;
+      if (errorBiblioteca) throw errorBiblioteca;
       const FilesetResolver = resolveVisionGlobal('FilesetResolver');
       const HandLandmarker = resolveVisionGlobal('HandLandmarker');
       if (!FilesetResolver || !HandLandmarker) {
@@ -517,7 +559,7 @@
       let fileset;
       try {
         fileset = await conPlazo(
-          FilesetResolver.forVisionTasks(WASM_CDN), 30000, 'wasm');
+          FilesetResolver.forVisionTasks(WASM_CDN), 10000, 'wasm');
       } catch (e) {
         throw new Error('[modelo] WASM no descargado: ' + (e && e.message ? e.message : e));
       }
@@ -534,20 +576,29 @@
       };
       try {
         this.landmarker = await conPlazo(
-          HandLandmarker.createFromOptions(fileset, options), 30000, 'modelo');
+          HandLandmarker.createFromOptions(fileset, options), 10000, 'modelo');
       } catch {
         try {
           this.landmarker = await conPlazo(
             HandLandmarker.createFromOptions(fileset, {
               ...options,
               baseOptions: { ...options.baseOptions, delegate: 'CPU' },
-            }), 30000, 'modelo');
+            }), 10000, 'modelo');
         } catch (e2) {
           throw new Error('[modelo] ni GPU ni CPU: ' + (e2 && e2.message ? e2.message : e2));
         }
       }
 
+      if (generation !== this.generation) {
+        this.landmarker.close();
+        this.landmarker = null;
+        return;
+      }
       this.running = true;
+      this.lastVideoTime = -1;
+      this.lastFrameAt = performance.now();
+      this.emitStatus({ hands: 0, mode: 'idle', guide: 'searching' });
+      this.drawOverlay([]);
       this.loop();
     }
 
@@ -563,49 +614,84 @@
     }
 
     stop() {
+      this.generation++;
       this.running = false;
       cancelAnimationFrame(this.rafId);
       if (this.landmarker) { try { this.landmarker.close(); } catch { /* */ } }
       this.landmarker = null;
       this._stopStream();
       this.handStates.clear();
+      this.primaryLabel = null;
       this.prevMode = 'idle';
       this.prevSpinGrab = null;
       this.prevZoomDist = null;
       const ctx = this.overlay.getContext('2d');
       if (ctx) ctx.clearRect(0, 0, this.overlay.width, this.overlay.height);
-      this.emitStatus({ hands: 0, mode: 'idle' });
+      this.emitStatus({ hands: 0, mode: 'idle', guide: 'off' });
     }
 
     loop = () => {
       if (!this.running) return;
       this.rafId = requestAnimationFrame(this.loop);
-      if (!this.landmarker || this.video.readyState < 2) return;
-      if (this.video.currentTime === this.lastVideoTime) return;
+      const now = performance.now();
+      const gap = now - this.lastFrameAt;
+      if (gap > MAX_FRAME_GAP_MS && this.handStates.size) this.processHands([], []);
+      if (!this.landmarker || this.video.readyState < 2 || this.video.currentTime === this.lastVideoTime) {
+        if (gap > CAMERA_STALL_MS && this.lastStatus?.guide !== 'stalled') {
+          this.emitStatus({ hands: 0, mode: 'idle', guide: 'stalled' });
+          this.drawOverlay([]);
+        }
+        return;
+      }
       this.lastVideoTime = this.video.currentTime;
-      const result = this.landmarker.detectForVideo(this.video, performance.now());
-      const labels = result.handedness.map((h) => (h[0] && h[0].categoryName) || '?');
-      this.processHands(result.landmarks, labels);
-      this.drawOverlay(result.landmarks);
+      this.lastFrameAt = now;
+      try {
+        const result = this.landmarker.detectForVideo(this.video, now);
+        const labels = result.handedness.map((h) => (h[0] && h[0].categoryName) || '?');
+        this.processHands(result.landmarks, labels, result.worldLandmarks);
+        this.drawOverlay(result.landmarks);
+      } catch (error) {
+        if (this.lastStatus?.guide !== 'error') logCam('Se perdió el seguimiento:', describirError(error));
+        this.processHands([], [], [], 'error');
+        this.drawOverlay([]);
+      }
     };
 
-    processHands(landmarks, labels) {
+    processHands(landmarks, labels, worldLandmarks = [], emptyGuide = 'searching') {
       const pinchedGrabs = [];
       const punteros = [];
       const vistos = new Set();
       const ahora = performance.now();
+      const aspect = this.video.videoWidth && this.video.videoHeight
+        ? this.video.videoWidth / this.video.videoHeight : 1;
+      const duplicateLabels = new Set(labels.filter((label, index) => labels.indexOf(label) < index));
+      let problema = emptyGuide;
 
       landmarks.forEach((lm, i) => {
         const label = labels[i];
+        const framing = framingProblem(lm, aspect);
+        // Si el detector confunde la identidad de ambas manos, no se hereda un clic.
+        if (duplicateLabels.has(label)) { problema = 'ambiguous'; return; }
+        if (framing) { problema = framing; return; }
         vistos.add(label);
 
         const handScale = dist2d(lm[WRIST], lm[MIDDLE_MCP]);
         if (handScale < 1e-6) return;
         const pinchRatio = dist2d(lm[THUMB_TIP], lm[INDEX_TIP]) / handScale;
 
-        // El puntero es la yema del índice (es lo natural para señalar).
-        // La cámara va espejada, así que también se invierte la X.
-        const crudo = { x: 1 - lm[INDEX_TIP].x, y: lm[INDEX_TIP].y };
+        const hand = worldLandmarks[i] || lm;
+        const wrist = hand[WRIST];
+        const palm = hand[MIDDLE_MCP];
+        const size = Math.hypot(palm.x - wrist.x, palm.y - wrist.y, (palm.z || 0) - (wrist.z || 0));
+        const fingers = size > 1e-6 ? [5, 9, 13, 17].map((base) => fingerFold(hand, base, size)) : [];
+        const extended = fingers.filter((bend) => bend === 'extended').length;
+        const folded = fingers.filter((bend) => bend === 'folded').length;
+        const openPalm = extended >= 3;
+        const indexOnly = extended === 1 && fingers[0] === 'extended' && folded >= 2;
+        const fist = folded >= 3 && extended === 0;
+        // El centro de la palma apenas se desplaza al abrir los dedos.
+        const center = palmCenter(lm);
+        const crudo = { x: 1 - center.x, y: center.y };
         // El «agarre» sigue siendo el centro pulgar-índice, que es donde se
         // nota el pellizco.
         const agarre = {
@@ -615,29 +701,78 @@
 
         let state = this.handStates.get(label);
         if (!state) {
-          state = { pinching: false, pinchStart: 0, grab: agarre, point: crudo, toques: [] };
+          state = {
+            pinching: false, pinchStart: 0, grab: agarre, point: crudo, toques: [],
+            aimAt: -Infinity, aimSince: null, aimFrames: 0,
+            fistSince: null, fistFrames: 0, fistLatched: false, lastSeen: ahora, reach: null,
+          };
           this.handStates.set(label, state);
+        }
+        if (ahora - state.lastSeen > MAX_FRAME_GAP_MS) {
+          state.aimAt = -Infinity;
+          state.aimSince = state.fistSince = null;
+          state.aimFrames = state.fistFrames = 0;
+          state.fistLatched = state.pinching = false;
+          state.pinchStart = 0;
+          state.toques.length = 0;
+          state.reach = null;
+        }
+        state.lastSeen = ahora;
+
+        let click = null;
+        if (openPalm) {
+          const reach = palmReach(lm, center);
+          if (state.reach) {
+            for (const side of Object.keys(reach)) {
+              reach[side] = state.reach[side] + (reach[side] - state.reach[side]) * 0.28;
+            }
+          }
+          state.reach = reach;
+          state.aimSince ??= ahora;
+          state.aimFrames++;
+          if (state.aimFrames >= 3 && ahora - state.aimSince >= AIM_CONFIRM_MS) {
+            state.aimAt = ahora;
+            state.fistLatched = false;
+          }
+        } else {
+          state.aimSince = null;
+          state.aimFrames = 0;
+        }
+        if (fist && !state.fistLatched && ahora - state.aimAt <= AIM_GRACE_MS) {
+          state.fistSince ??= ahora;
+          state.fistFrames++;
+          if (state.fistFrames >= 3 && ahora - state.fistSince >= FIST_CONFIRM_MS) {
+            state.fistLatched = true;
+            state.toques.length = 0;
+            click = { ...state.point, reach: state.reach, etiqueta: 'puño' };
+          }
+        } else {
+          state.fistSince = null;
+          state.fistFrames = 0;
         }
 
         // --- PELLIZCO: entrar y salir ---
         const estaba = state.pinching;
-        if (estaba && pinchRatio > PINCH_OFF) state.pinching = false;
+        if (fist || indexOnly || state.fistLatched) {
+          state.pinching = false;
+          state.pinchStart = 0;
+        } else if (estaba && pinchRatio > PINCH_OFF) state.pinching = false;
         else if (!estaba && pinchRatio < PINCH_ON) state.pinching = true;
 
         if (state.pinching && !estaba) {
           state.pinchStart = ahora;                 // empieza el pellizco
         } else if (!state.pinching && estaba) {
           // Se acaba de soltar: si ha sido rápido, es un toque.
-          if (ahora - (state.pinchStart || ahora) <= TOQUE_MS) {
+          if (state.pinchStart && ahora - state.pinchStart <= TOQUE_MS) {
             state.toques.push(ahora);
             if (state.toques.length > 3) state.toques.shift();
             const previa = state.toques[state.toques.length - 2];
             if (previa !== undefined && ahora - previa <= DOBLE_MS) {
               state.toques.length = 0;
-              this.callbacks.onClick && this.callbacks.onClick({
-                x: state.point.x, y: state.point.y,
+              click = {
+                ...state.point, reach: state.reach,
                 etiqueta: 'doble pellizco',
-              });
+              };
             }
           }
           state.pinchStart = 0;
@@ -647,33 +782,53 @@
           x: state.grab.x + (agarre.x - state.grab.x) * SMOOTHING,
           y: state.grab.y + (agarre.y - state.grab.y) * SMOOTHING,
         };
-        state.point = {
-          x: state.point.x + (crudo.x - state.point.x) * PUNTERO_SUAVE,
-          y: state.point.y + (crudo.y - state.point.y) * PUNTERO_SUAVE,
-        };
-        state.hay = true;
+        // Mientras se cierra la mano, conserva el punto que muestra el puntero.
+        if (openPalm || state.pinching) {
+          const movement = dist2d(state.point, crudo);
+          const smooth = movement > 0.06 ? 0.62 : PUNTERO_SUAVE;
+          if (movement > 0.0025) {
+            state.point = {
+              x: state.point.x + (crudo.x - state.point.x) * smooth,
+              y: state.point.y + (crudo.y - state.point.y) * smooth,
+            };
+          }
+        }
 
         if (state.pinching) pinchedGrabs.push(state.grab);
-        punteros.push({ label, x: state.point.x, y: state.point.y,
-                        pinching: state.pinching, scale: handScale });
+        const holdPointer = ahora - state.aimAt <= AIM_GRACE_MS;
+        const guide = state.fistLatched ? 'clicked' : state.fistSince !== null ? 'closing'
+          : openPalm ? (holdPointer ? 'ready' : 'aiming') : 'hand';
+        punteros.push({ label, ...state.point, reach: state.reach,
+                        pinching: state.pinching, openPalm, holdPointer, scale: handScale, click, guide });
       });
 
-      for (const [k, s] of this.handStates) {
-        if (!vistos.has(k)) { this.handStates.delete(k); continue; }
-        s.hay = false;
+      for (const k of this.handStates.keys()) {
+        if (!vistos.has(k)) this.handStates.delete(k);
       }
 
-      // El puntero que manda es el de la mano principal; si hay dos, la que
-      // esté más cerca de la cámara manda, que es la que está delante.
-      let principal = null;
-      for (const p of punteros) {
-        if (!principal || p.scale > principal.scale) principal = p;
+      const principal = punteros.find((p) => p.label === this.primaryLabel)
+        || punteros.reduce((best, p) => !best || p.scale > best.scale ? p : best, null);
+      if (principal && principal.label !== this.primaryLabel) {
+        const state = this.handStates.get(principal.label);
+        state.aimAt = -Infinity;
+        state.fistSince = null;
+        state.fistFrames = 0;
+        state.fistLatched = false;
+        state.pinchStart = 0;
+        state.toques.length = 0;
+        principal.guide = principal.openPalm ? 'aiming' : 'hand';
+        principal.holdPointer = false;
+        principal.click = null;
       }
+      this.primaryLabel = principal?.label ?? null;
       if (this.callbacks.onPointer) {
-        this.callbacks.onPointer(principal, punteros.length);
+        const showPointer = principal && (principal.openPalm || principal.pinching || principal.holdPointer);
+        this.callbacks.onPointer(showPointer ? principal : null, punteros.length);
       }
+      if (principal?.click) this.callbacks.onClick?.(principal.click);
 
-      const mode = pinchedGrabs.length >= 2 ? 'zoom' : pinchedGrabs.length === 1 ? 'spin' : 'point';
+      const mode = pinchedGrabs.length >= 2 ? 'zoom' : pinchedGrabs.length === 1 ? 'spin'
+        : principal ? 'point' : 'idle';
 
       if (mode !== this.prevMode) {
         this.prevSpinGrab = null;
@@ -707,26 +862,51 @@
         this.prevZoomDist = d;
       }
 
-      this.emitStatus({ hands: landmarks.length, mode });
+      this.emitStatus({ hands: punteros.length, mode, guide: principal?.guide ?? problema });
     }
 
     emitStatus(status) {
       if (
-        status.hands !== this.lastStatus.hands ||
-        status.mode !== this.lastStatus.mode
+        status.hands !== this.lastStatus?.hands ||
+        status.mode !== this.lastStatus?.mode ||
+        status.guide !== this.lastStatus?.guide
       ) {
         this.lastStatus = status;
-        this.callbacks.onStatus(status);
+        this.callbacks.onStatus?.({ ...status, hint: HAND_GUIDE[status.guide] || '' });
       }
     }
 
     drawOverlay(landmarks) {
       const ctx = this.overlay.getContext('2d');
       if (!ctx) return;
+      if (this.overlay.classList.contains('camera-overlay') && this.video.closest('.camera-frame')
+          && this.video.videoWidth && this.video.videoHeight) {
+        if (this.overlay.width !== this.video.videoWidth || this.overlay.height !== this.video.videoHeight) {
+          this.overlay.width = this.video.videoWidth;
+          this.overlay.height = this.video.videoHeight;
+        }
+      }
       const { width, height } = this.overlay;
       ctx.clearRect(0, 0, width, height);
+      const marginX = width * FRAME_MARGIN;
+      const marginY = height * FRAME_MARGIN;
+      const corner = Math.min(width, height) * 0.075;
+      ctx.lineWidth = Math.max(2, height * 0.005);
+      ctx.strokeStyle = this.lastStatus?.guide === 'ready' ? '#92edbc'
+        : this.lastStatus?.guide === 'edge' || this.lastStatus?.guide === 'far' ? '#ffd479' : '#c1e7fa';
+      const right = width - marginX;
+      const bottom = height - marginY;
+      ctx.beginPath();
+      for (const [x, y, dx, dy] of [[marginX, marginY, 1, 1], [right, marginY, -1, 1],
+        [marginX, bottom, 1, -1], [right, bottom, -1, -1]]) {
+        ctx.moveTo(x, y + dy * corner);
+        ctx.lineTo(x, y);
+        ctx.lineTo(x + dx * corner, y);
+      }
+      ctx.stroke();
 
       for (const lm of landmarks) {
+        if (lm.length !== 21 || lm.some((p) => !Number.isFinite(p?.x) || !Number.isFinite(p?.y))) continue;
         const thumb = lm[THUMB_TIP];
         const index = lm[INDEX_TIP];
         const tx = (1 - thumb.x) * width;
@@ -751,8 +931,7 @@
           ctx.arc(x, y, pinched ? 5 : 3, 0, Math.PI * 2);
           ctx.fill();
         }
-        // Se dibuja la mano entera, no solo la línea pulgar-índice: así el
-        // señor ve dónde está la yema del índice y a dónde apunta de verdad.
+        // Muestra la mano completa para que se vea el encuadre.
         ctx.strokeStyle = pinched ? 'rgba(143,201,224,0.75)' : 'rgba(93,166,204,0.3)';
         ctx.lineWidth = pinched ? 2 : 1;
         ctx.beginPath();
@@ -762,14 +941,14 @@
           ctx.lineTo((1 - lm[b].x) * width, lm[b].y * height);
         }
         ctx.stroke();
-        // La yema del índice se marca aparte: es el puntero.
+        const center = palmCenter(lm);
         ctx.fillStyle = pinched ? '#ffd479' : 'rgba(185,230,245,0.95)';
         ctx.beginPath();
-        ctx.arc(ix, iy, pinched ? 7 : 5, 0, Math.PI * 2);
+        ctx.arc((1 - center.x) * width, center.y * height, 5, 0, Math.PI * 2);
         ctx.fill();
       }
     }
   }
 
-  window.JarvisGestures = { HandTracker, loadMediaPipe, acquireCameraStream };
+  window.JarvisGestures = { HandTracker, loadMediaPipe, acquireCameraStream, pointerPosition };
 })();

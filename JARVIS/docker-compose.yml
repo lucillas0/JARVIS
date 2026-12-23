@@ -1,64 +1,205 @@
 # =============================================================================
-#  JARVIS · servidor en Docker, para Synology / Xpenology
+#  JARVIS · proyecto para Container Manager (Synology / Xpenology)
 # =============================================================================
-#  Si vienes de Container Manager y el proyecto no levantaba, los motivos
-#  estaban en este fichero, y ya estan corregidos:
+#  Son cuatro servicios: jarvis, mem0 y postgres (con pgvector dentro).
 #
-#   · No hay red propia. Docker Compose 5.1.0, el que lleva DSM 7.1 y 7.2, rompe
-#     con "Container cannot be connected to network endpoints" en cualquier
-#     daemon con API menor de 1.44 cuando el servicio declara `networks:`.
-#     Sin declarar nada, el contenedor va a la red por defecto y se acabo.
-#   · No hay `user:`. El contenedor arranca como root y ya baja a PUID/PGID solo
-#     en el entrypoint, que ademas deja /app/brain/db escribible. Con `user:` el
-#     entrypoint corria sin permisos y no podia arreglar nada.
-#   · No hay `deploy.resources`. Fuera de Swarm lo ignora, y hay versiones de
+#  jarvis     el cerebro de siempre, con su share montado en solo lectura
+#  mem0       la memoria persistente, autoalojada, de Mem0 OSS
+#  postgres   donde mem0 guarda los recuerdos, con pgvector para buscar
+#
+#  Los tres viven en la red de este proyecto y se hablan por nombre. Ni mem0
+#  ni postgres publican puertos: no se ven desde fuera de la LAN. Si algum dia
+#  hacen falta, se descomenta el "ports" de mas abajo.
+# =============================================================================
+#  Pensado para que NO haya que hacer nada a mano. En Container Manager:
+#     Proyecto > Crear > Usar un archivo docker-compose.yml existente
+#     Ruta del proyecto: la carpeta donde esta este archivo
+#     Nombre: jarvis
+#     Pulsa Crear. Ya esta.
+#
+#  Que hace este fichero para que sea "solo ejecutar y ya":
+#
+#   · NO tiene `build:`. Container Manager no compila nada ni descarga modelos:
+#     tira de la imagen ya publicada. En un NAS el build va por SMB y se queda
+#     colgado minutos (o para siempre en un DS220+).
+#
+#   · NO usa bind mount. Los datos van a volumenes con nombre, que los crea
+#     Docker solo. Es la causa numero uno de "no funciona": Synology no crea la
+#     carpeta que le pongas al bind mount y el arranque falla con
+#     "Bind mount failed" sin decir nada mas.
+#
+#   · NO usa `env_file:`. El proyecto se crea igual sin .env. El fichero .env
+#     de esta carpeta se lee solo para sustituir los ${VAR:-defecto} de abajo,
+#     y si no existe se queda cada variable en su defecto. Puedes ponerlo o no.
+#
+#   · NO declara `networks:`. Docker Compose 5.1.0 (DSM 7.1/7.2) falla con
+#     "Container cannot be connected to network endpoints" en cualquier daemon
+#     con API menor de 1.44 si el servicio declara redes. Sin declarar nada, el
+#     contenedor va por la red por defecto y se acabo.
+#
+#   · NO usa `deploy.resources`. Fuera de Swarm lo ignora y hay versiones de
 #     Container Manager que se atascan al leerlo.
-#   · Los puntos de montage usan rutas absolutas y tienen que existir. Synology
-#     no las crea: si ./data no esta, falla con "Bind mount failed".
 #
-#  Si aun assim prefieres no usar compose, instalar-nas.sh hace lo mismo con un
-#  solo `docker run`.
+#  La clave de IA no se pone aqui: la pones una vez en http://IP:PUERTO/setup y
+#  se guarda en el volumen, de modo que sobrevive a las actualizaciones.
 # =============================================================================
 
 services:
   jarvis:
-    build:
-      context: .
-      dockerfile: Dockerfile
-    image: ghcr.io/lucillas0/jarvis:latest
+    image: ${JARVIS_IMAGEN:-ghcr.io/lucillas0/jarvis:latest}
     container_name: jarvis
     restart: unless-stopped
 
     ports:
-      # Solo en la LAN. /health, /api/* y /ws no piden contrasena: si esto llega
-      # a internet, pon algo delante.
+      # Solo en la LAN. /api/* y /ws exigen el token de sesion (esta en
+      # /data/jarvis.token, y las paginas del propio JARVIS lo llevan
+      # inyectado, asi que se usan sin hacer nada). Las que NO piden nada son
+      # las paginas y /health. Si esto llega a internet, pon algo delante.
       - "${JARVIS_PUERTO:-8000}:8000"
 
-    # Toda la configuracion se inyecta como variables de entorno. El .env tambien
-    # se lee dentro del contenedor, pero sin montarlo: config.py busca
-    # /app/brain/.env y el montaje de /app/.env no lo pillaba.
-    env_file:
-      - .env
+    # Cada variable tiene su defecto, asi que esto arranca sin .env. El .env de
+    # esta carpeta, si lo pones, sustituye a los defectos sin tocar este fichero.
     environment:
       TZ: "${TZ:-Europe/Madrid}"
       JARVIS_SERVER_MODE: "1"
       JARVIS_DATA_DIR: /data
       # El entrypoint baja a este usuario y le deja /data y /app/brain/db suyos.
+      # Son los ids de tu usuario del DSM; sin esto Docker deja los ficheros
+      # como root y luego no puedes borrarlos desde File Station.
       PUID: "${PUID:-1026}"
       PGID: "${PGID:-100}"
-      # En un NAS no hay pantalla: por defecto el análisis continuo se apagaba
-      # solo, pero solo si estaba en el .env. Aqui se pone a off.
+      # En un NAS no hay pantalla: el analisis continuo se apaga siempre.
       SCREEN_ANALYSIS_MODE: "${SCREEN_ANALYSIS_MODE:-off}"
+      BRAIN_HOST: "0.0.0.0"
+      BRAIN_PORT: "8000"
 
+      # Desde donde se puede LEER y servir un fichero por el navegador.
+      # El listado de carpetas no se restringe (el token ya protege), pero
+      # mandar el contenido de un fichero por HTTP sin filtro se lleva el
+      # .env con todas las claves. Esta es la lista blanca.
+      JARVIS_RAICES: "${JARVIS_RAICES:-/mnt/nas,/data}"
+
+      # ---- API del Synology (las herramientas nas_*) ------------------------
+      # Sin esto, el brain no habla con el NAS: solo ve lo montado. Se pone la
+      # IP y el puerto de la API, que NO es el del DSM: 5000 por http, 5001 por
+      # https. Un NAS con la API en https usa DSM_NAS_INSEGURO=0.
+      #
+      # Las credenciales son de un usuario del DSM con permiso de lectura.
+      # Si no se ponen, el brain se conecta como invitado y lee lo que el
+      # invitado pueda; si tampoco, las herramientas lo dicen en claro.
+      DSM_NAS_URL: "${DSM_NAS_URL:-}"
+      DSM_NAS_USER: "${DSM_NAS_USER:-}"
+      DSM_NAS_PASSWORD: "${DSM_NAS_PASSWORD:-}"
+      DSM_NAS_INSEGURO: "${DSM_NAS_INSEGURO:-1}"
+
+      # ---- Domotica con Home Assistant (las herramientas domotica_*) ------
+      # Home Assistant corre en el mismo NAS por Container Manager. El token
+      # se crea en su perfil -> "Tokens de acceso de larga duración".
+      #
+      # OJO: ese token da control de TODA la casa. Quien lo tenga enciende el
+      # Heating y abre la cerradura. No se pone en el repositorio ni se
+      # comparte, y lo normal es dejarlo solo en tu .env.
+      HA_URL: "${HA_URL:-}"
+      HA_TOKEN: "${HA_TOKEN:-}"
+      HA_INSEGURO: "${HA_INSEGURO:-0}"
+
+      # ---- Modelos de IA (AI Gateway) ------------------------------------
+      # La clave de Groq es la que mas usa JARVIS: el gateway la lee de aqui
+      # y, si no esta, cae en Gemini o en OpenRouter. El valor sale del .env
+      # del host; dentro de la imagen no hay ninguna clave.
+      GROQ_API_KEY: "${GROQ_API_KEY:-}"
+      GROQ_BASE_URL: "${GROQ_BASE_URL:-https://api.groq.com/openai/v1}"
+      GROQ_DEFAULT_MODEL: "${GROQ_DEFAULT_MODEL:-}"
+      GROQ_FAST_MODEL: "${GROQ_FAST_MODEL:-}"
+      GROQ_REASONING_MODEL: "${GROQ_REASONING_MODEL:-}"
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      OPENROUTER_API_KEY: "${OPENROUTER_API_KEY:-}"
+      # Tiempos del gateway. Si no se ponen, valen los de brain/config.py.
+      LLM_TIMEOUT_SECONDS: "${LLM_TIMEOUT_SECONDS:-45}"
+      LLM_MAX_RETRIES: "${LLM_MAX_RETRIES:-2}"
+      LLM_STREAM_ENABLED: "${LLM_STREAM_ENABLED:-1}"
+      LLM_TOOLS_ENABLED: "${LLM_TOOLS_ENABLED:-1}"
+
+      # ---- Proyectos con OpenCode (autonomia) -----------------------------
+      # Modelo que usa OpenCode para programar. Formato proveedor/modelo de
+      # opencode; con la clave de Groq que ya tiene JARVIS, sin pagar nada.
+      # Comprobado con esa clave: gpt-oss-120b responde; llama-3.3-70b ya no
+      # existe y qwen-qwq-32b esta retirado. Si da 403/404, cambia aqui.
+      OPENCODE_MODEL: "${OPENCODE_MODEL:-groq/openai/gpt-oss-120b}"
+
+      # ---- Memoria persistente (Mem0 OSS) ---------------------------------
+      # Todo lo de Mem0: donde esta, si esta activada, y cuanta memoria se
+      # le mete al modelo en cada respuesta. Sin MEM0_URL no se hace nada y
+      # JARVIS sigue con su memoria de siempre.
+      MEMORY_ENABLED: "${MEMORY_ENABLED:-1}"
+      MEM0_URL: "${MEM0_URL:-http://mem0:8888}"
+      # La clave del servicio. Con MEM0_AUTH_DISABLED=1 no hace falta; en
+      # cuanto se encienda la autenticacion, se genera en el panel de mem0.
+      MEM0_API_KEY: "${MEM0_API_KEY:-}"
+      MEMORY_USER_ID: "${MEMORY_USER_ID:-default}"
+      MEMORY_MAX_RESULTS: "${MEMORY_MAX_RESULTS:-5}"
+
+    # Volumenes con nombre: Docker los crea solo, no hay carpeta que hacer.
     volumes:
-      # Datos: base de datos, memoria, registros. Sobrevive a las actualizaciones.
-      # ESTA CARPETA TIENE QUE EXISTIR ANTES de crear el proyecto.
-      - "${JARVIS_DATOS:-./data}:/data"
+      - jarvis_data:/data
+      - jarvis_assets:/app/assets
 
+      # ---- El NAS entero, en SOLO LECTURA -------------------------------
+      # En Synology los shares cuelgan de /volume1, /volume2... y dentro del
+      # contenedor no existen salvo que se monten. Sin esto el explorador de
+      # la pizarra solo ve el disco del contenedor y no hay manera de llegar a
+      # tus archivos.
+      #
+      # El ":ro" no es cosmetico. Sin el, un "borra esto" mal entendido del
+      # asistente borra un share entero, y con el ni se puede. Si necesitas
+      # que JARVIS escriba, cambia ":ro" por ":rw" aqui; se reinicia el
+      # contenedor y ya esta.
+      #
+      # Si tienes mas de un volumen (un /volume2 de datos, por ejemplo),
+      # anade otra linea igual apuntando a el, y metelo en JARVIS_RAICES.
+      - "${JARVIS_NAS:-/volume1}:/mnt/nas:ro"
+
+    # ---- Memoria persistente ---------------------------------------------
+    # Memoria persistente con Mem0 OSS. Si MEM0 no levanta, JARVIS sigue
+    # contestando: por eso es depends_on y no "lo necesita para funcionar".
+    depends_on:
+      mem0:
+        condition: service_started
+
+    mem_limit: "${JARVIS_MEMORIA:-2g}"
+
+    # OJO CON ESTAS DIRECTIVAS JUNTAS.
+    #
+    # El entrypoint baja privilegios con setgid()/setuid(), para que los
+    # ficheros que crea en /volume1 sean del usuario del DSM y se puedan
+    # borrar desde File Station. Eso necesita CAP_SETGID y CAP_SETUID.
+    #
+    # Con "cap_drop: ALL" a secas, esas dos capacidades desaparecian y el
+    # entrypoint fallaba con:
+    #     PermissionError: [Errno 1] Operation not permitted
+    # Como la bajada va con exec, ese error era el codigo de salida del
+    # contenedor: salia con 1, Docker lo reiniciaba, y otra vez. Un bucle de
+    # reinicios sin nada mas que un traceback de tres lineas. Medido: con
+    # cap_drop ALL, CapEff era 0000000000000000 y la bajada fallaba siempre;
+    # con estas cuatro, CapEff es 00000000000000c9 y funciona.
+    #
+    # Son cuatro, y las cuatro son justo las de identidad y propiedad de
+    # ficheros. El resto sigue fuera. Y no es.setuid la puerta de entrada:
+    # en cuanto el proceso baja a 1026 pierde todas las capacidades igual,
+    # asi que uvicorn corre sin ninguna.
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
+    cap_add:
+      # setgid()/setuid(): para bajar del root al PUID/PGID del usuario.
+      - SETGID
+      - SETUID
+      # chown de /data y de brain/db, que es el motivo de PUID/PGID.
+      - CHOWN
+      # saltarse el bit de ejecucion al vaciar un fichero nuestro (caches,
+      # logs, sockets). Sin esto "rm" falla con EPERM dentro del contenedor.
+      - FOWNER
 
     healthcheck:
       test:
@@ -76,3 +217,175 @@ services:
       options:
         max-size: "10m"
         max-file: "3"
+
+  # ======================================================================
+  #  mem0 · la memoria persistente
+  # ======================================================================
+  #  Mem0 de codigo abierto, autoalojado. La API de la plataforma de pago es
+  #  OTRO producto: esta no usa el prefijo /v1 y no sale de tu red.
+  #
+  #  AUTH_DISABLED se pone a 1 porque todo esto vive en la red de casa y
+  #  Mem0 no se publica. Si algun dia lo expones (no hace falta), ponlo a 0 y
+  #  genera un API key en /api-keys. Con la autenticacion puesta, JARVIS
+  #  necesita MEM0_API_KEY en su .env.
+  # OJO con el nombre: en Docker Hub la organización es "mem0", no "mem0ai"
+  # (que es la de GitHub). Y aunque el nombre fuera el bueno, esa imagen solo
+  # existe para linux/arm64 y su último push es de septiembre de 2025, así
+  # que en un Synology x86 el pull falla con "no matching manifest for
+  # linux/amd64".
+  #
+  # Por eso se compila aquí, desde el código oficial, en docker/mem0/.
+  # La primera vez tarda (es un pip install grande); después la imagen se
+  # queda en el disco y esto no se vuelve a compilar.
+  #
+  # Si tu NAS es ARM, puedes saltarte la compilación y poner en su lugar:
+  #     image: mem0/mem0-api-server:latest
+  mem0:
+    build:
+      context: ./docker/mem0
+      dockerfile: Dockerfile
+    image: jarvis-mem0:local
+    container_name: jarvis-mem0
+    restart: unless-stopped
+
+    environment:
+      # ---------------------------------------------------------------
+      # ESTAS VARIABLES SON LAS DE VERDAD. Las que pone la documentacion de
+      # Mem0 en muchos sitios (MEM0_LLM_PROVIDER, MEM0_EMBEDDER_PROVIDER) NO
+      # EXISTEN: el servidor no las lee. Comprobado en server/main.py, que
+      # solo mira POSTGRES_*, OPENAI_API_KEY, MEM0_DEFAULT_LLM_MODEL y
+      # MEM0_DEFAULT_EMBEDDER_MODEL. Las unicas que eligen proveedor son
+      # "openai" (fijo) o lo que haya en la tabla settings de postgres.
+      # Por eso hay un configurar-mem0.py en la imagen: es el que escribe esa
+      # fila, porque el servidor la lee al importarse y sin ella peta con
+      # "Missing credentials" de OpenAI antes de abrir ningun puerto.
+      # ---------------------------------------------------------------
+
+      # Mem0 usa esta LLM para decidir que merece recordarse. Con la clave de
+      # Gemini que ya tiene JARVIS, y sin pagar nada.
+      GEMINI_API_KEY: "${GEMINI_API_KEY:-}"
+      # El embedder de Google NO lee GEMINI_API_KEY, lee GOOGLE_API_KEY. Con
+      # solo la de arriba, guardar funciona y buscar falla con un error de
+      # autenticacion que no menciona ninguna de las dos. Por eso van las dos.
+      GOOGLE_API_KEY: "${GEMINI_API_KEY:-}"
+      # Por si alguien prefiere la otra. Si se dejan las tres vacias, mem0 se
+      # queda con su proveedor por defecto (openai) y NO arranca.
+      OPENAI_API_KEY: "${OPENAI_API_KEY:-}"
+
+      # El servidor guarda la configuracion y los usuarios en APP_DB_NAME, que
+      # por defecto es "mem0_app": una base DISTINTA de la de pgvector, y hay
+      # que crearla a mano. Con esto las dos son la misma, que es
+      # lo que hace el arranque oficial cuando no hay init-db.sh, y asi la
+      # tabla settings existe sin pasos extra.
+      APP_DB_NAME: "${POSTGRES_DB:-mem0}"
+
+      # Modelos de Gemini. Cambiables sin tocar el compose.
+      MEM0_GEMINI_LLM: "${MEM0_GEMINI_LLM:-gemini-flash-lite-latest}"
+      MEM0_GEMINI_EMBEDDER: "${MEM0_GEMINI_EMBEDDER:-models/gemini-embedding-001}"
+      # SIN DEFECTO, a proposito. Vacio = "preguntale a postgres de quantas
+      # dimensiones tiene la columna vector", que es lo que hace
+      # configurar-mem0.py al arrancar.
+      #
+      # Ponerle un numero fijo aqui era peor: la columna la crea alembic con
+      # la dimension que espera el proveedor POR DEFECTO (1536, la de OpenAI),
+      # Gemini devuelve 3072, y mem0 pide lo que pone la config. Con tres
+      # numeros distintos el error es
+      #     expected 1536 dimensions, not 768
+      # que le llega al usuario como un 502 sin decir nada de dimensiones. Si
+      # se cambia de embedder y hay que forzar, pon aqui el numero y solo el.
+      MEM0_GEMINI_DIM: "${MEM0_GEMINI_DIM:-}"
+
+      AUTH_DISABLED: "${MEM0_AUTH_DISABLED:-1}"
+      ADMIN_API_KEY: "${MEM0_ADMIN_API_KEY:-}"
+
+      # Mem0 manda telemetria anonima a PostHog por defecto. Esto es un
+      # asistente en tu NAS, no un servicio publico: no tiene sentido que cada
+      # arranque salga a internet. Ademas el aviso se repite en cada log, que
+      # es ruido. Con esto a false no sale nada.
+      MEM0_TELEMETRY: "false"
+
+      # Postgres va dentro de este proyecto, por nombre de servicio.
+      POSTGRES_HOST: postgres
+      POSTGRES_PORT: "5432"
+      POSTGRES_DB: "${POSTGRES_DB:-mem0}"
+      POSTGRES_USER: "${POSTGRES_USER:-mem0}"
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-}"
+      POSTGRES_COLLECTION_NAME: "${POSTGRES_COLLECTION_NAME:-memories}"
+
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+    # Sin "ports": mem0 no se ve desde la LAN. JARVIS lo alcanza por
+    # http://mem0:8888 dentro de la red del proyecto. Si quieres abrir el
+    # panel de mem0 para mirar los recuerdos a mano, descomenta esto Y ponle
+    # una ip de la que solo llegues tu:
+    # ports:
+    #   - "${MEM0_PUERTO:-8888}:8888"
+
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request,sys; sys.exit(0) if urllib.request.urlopen('http://127.0.0.1:8888/',timeout=5).status in (200,401,403) else sys.exit(1)"
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      # La primera vez tarda: alembic crea las tablas y Mem0 prueba a hablar
+      # con el proveedor. Sin este margen el contenedor se marca unhealthy en
+      # el primer arranque y da la impresion de que fallo.
+      start_period: 180s
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+  # ======================================================================
+  #  postgres · donde mem0 guarda los recuerdos
+  # ======================================================================
+  postgres:
+    image: pgvector/pgvector:pg17
+    container_name: jarvis-memoria-db
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: "${POSTGRES_DB:-mem0}"
+      POSTGRES_USER: "${POSTGRES_USER:-mem0}"
+      # Sin esto el contenedor NO arranca. Se pone uno en el .env; si se
+      # deja vacio, compose genera una palabra al azar y hay que guardarla.
+      POSTGRES_PASSWORD: "${POSTGRES_PASSWORD:-}"
+
+    # Volumen con nombre: es lo que hace que los recuerdos sobrevivan a
+    # docker compose down, a recrear los contenedores y a actualizar la
+    # imagen. Sin este volumen, cada "down -v" se lleva la memoria entera.
+    volumes:
+      - mem0_postgres:/var/lib/postgresql/data
+
+    # Sin "ports" a proposito: la base de datos no se expone. Vive en la red
+    # del proyecto y solo mem0 la ve.
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - "pg_isready -U ${POSTGRES_USER:-mem0} -d ${POSTGRES_DB:-mem0}"
+      interval: 10s
+      timeout: 5s
+      retries: 10
+      start_period: 30s
+
+    mem_limit: "${MEM0_DB_MEMORIA:-512m}"
+
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
+
+volumes:
+  jarvis_data:
+  jarvis_assets:
+  # Los recuerdos de JARVIS. ESTE es el volumen que hay que respaldar.
+  mem0_postgres:

@@ -15,7 +15,7 @@ import { pillDefinition, sessionSubtitle } from "../core/pills.js";
 import { PlanCard, buildPlanPill, claudePillVisible, codexPillVisible, planCardOpen, refreshCodexPlanUsage, } from "./usage.js";
 import { buildDiffCard } from "./diff.js";
 import { lastTextStep } from "../core/diff.js";
-import { Bridge } from "../core/bridge.js";
+import { esAgente, Bridge } from "../core/bridge.js";
 import { buildRecap } from "./recap.js";
 import { buildWardrobe } from "./wardrobe.js";
 import { buildSpotifyCard, buildSpotifyPill } from "./spotify.js";
@@ -163,6 +163,7 @@ function buildOverview(actions) {
             State.notify();
         },
         openSettings: () => actions.openSettingsWindow(),
+        talk: () => actions.setView("prompt"),
     };
     /** The countdowns move every 30 s while a card is open, and only then. */
     function syncPlanTimer(open) {
@@ -267,11 +268,18 @@ function buildOverview(actions) {
                 clear(who);
                 // The agent's name is already the pill's: the label says what kind of
                 // pill it is, as on the Mac (PillDefinition.sessionSubtitle).
-                who.append(dot(task.color, 7), h("span", { class: "name", text: task.name }), h("span", { class: "tool", text: t(sessionSubtitle(task.id)) }));
+                who.append(dot(task.color, 7), h("span", { class: "name", text: task.name }));
+                if (!esAgente(task.id))
+                    who.append(h("span", { class: "tool", text: t(sessionSubtitle(task.id)) }));
                 if (task.steps.length > 1) {
                     who.append(h("span", {
                         class: "count",
                         text: `${Math.min(task.stepIndex + 1, task.steps.length)}/${task.steps.length}`,
+                    }));
+                }
+                if (esAgente(task.id)) {
+                    who.append(h("button", {
+                        class: "link-btn", style: `color:${task.color}`, text: "Hablar", onclick: hooks.talk,
                     }));
                 }
                 ticker.sync(task);
@@ -344,7 +352,7 @@ export function hasSessionTicker(task) {
     return isSession && (task.state !== "idle" || task.steps.length > 0);
 }
 function buildPill(task, actions) {
-    const label = task.id === "integration_claude" ? "VS Code" : task.name;
+    const label = task.name;
     const canvas = createMiniBot(task, 24);
     const pill = h("div", { class: "pill", onclick: () => actions.setFocus(task.id) }, canvas, h("span", { class: "lbl", text: label }));
     pill.style.borderColor = `${task.color}24`;
@@ -597,7 +605,7 @@ function buildSettings(actions) {
         oninput: (e) => actions.setVolume(Number(e.target.value)),
     });
     const autoLabel = h("span", {});
-    const segButtons = [10, 15, 30].map((s) => h("button", { onclick: () => actions.setAutoClose(s) }, `${s}s`));
+    const segButtons = [5, 15, 30].map((s) => h("button", { onclick: () => actions.setAutoClose(s) }, `${s}s`));
     const claudeBadge = h("span", { class: "status-badge" });
     const apiBadge = h("span", { class: "status-badge" });
     const rows = h("div", { class: "settings-rows" }, h("div", { class: "settings-row" }, soundSwitch, h("span", { text: tl("Sound") }), volume), h("div", { class: "settings-row" }, svg(ICONS.timer, 12), autoLabel, h("div", { class: "seg" }, ...segButtons)), h("div", { class: "settings-row", style: "gap:14px" }, claudeBadge, apiBadge, h("div", { class: "grow" }), h("button", {
@@ -615,7 +623,7 @@ function buildSettings(actions) {
             volume.value = String(s.soundVolume);
             volume.style.opacity = s.soundEnabled ? "1" : "0.4";
             autoLabel.textContent = t("Auto-close · {seconds}s", { seconds: Math.round(s.autoCloseInterval) });
-            segButtons.forEach((b, i) => b.classList.toggle("on", s.autoCloseInterval === [10, 15, 30][i]));
+            segButtons.forEach((b, i) => b.classList.toggle("on", s.autoCloseInterval === [5, 15, 30][i]));
             clear(claudeBadge);
             claudeBadge.append(dot(s.hooksInstalled ? "#22C55E" : "#F4505E", 6), h("span", { text: "Claude Code" }));
             clear(apiBadge);

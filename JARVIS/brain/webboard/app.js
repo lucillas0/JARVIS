@@ -566,6 +566,22 @@
     });
   }
 
+  // --- Panel del servidor (Synology/NAS): sustituye el acceso rapido ---
+  const servidorBtn = $('servidorBtn');
+  if (servidorBtn) {
+    servidorBtn.addEventListener('click', () => {
+      const base = (location.origin || 'http://127.0.0.1:8000');
+      const url = base + '/synology';
+      if (window.overlayAPI && typeof window.overlayAPI.external === 'function') {
+        window.overlayAPI.external(url);
+      } else if (window.overlayAPI && typeof window.overlayAPI.openWeb === 'function') {
+        window.overlayAPI.openWeb(url);
+      } else {
+        window.open(url, '_blank', 'noopener');
+      }
+    });
+  }
+
   // ============================================================= //
   // App abierta DENTRO de la pizarra (solo webapps: son contenido web)
   // ============================================================= //
@@ -721,7 +737,7 @@
   function animPrefs() {
     if (animCache) return { enabled: animCache.enabled };
     animCache = { enabled: true };
-    fetch('http://127.0.0.1:8000/api/config')
+    fetch((location.origin || 'http://127.0.0.1:8000') + '/api/config')
       .then((r) => r.json())
       .then((j) => {
         const a = (j.config && j.config.anims) || {};
@@ -1333,6 +1349,13 @@
     const folders = listing.folders || [];
     const homes = listing.homes || [];
     const drives = listing.drives || [];
+    // Los puntos de montaje de verdad, leidos de /proc/mounts. Sin esto, en
+    // un NAS la raiz solo ofrecia "/" y no habia forma de llegar al share:
+    // /mnt/nas no esta colgado de ningun sitio dentro del contenedor, asi que
+    // no aparece por buscarlo en el arbol.
+    const mounts = (listing.mounts || []).map((m) => ({
+      name: m.label || m.path, path: m.path, type: 'folder',
+    }));
     const model = [];
     const go = (f) => () => { currentDir = f.path; loadFiles(); };
     const pick = (f) => () => {
@@ -1345,13 +1368,24 @@
       if (folders.length && entries.length) model.push({ kind: 'sep', label: 'ARCHIVOS' });
       for (const f of entries) model.push({ kind: 'item', f, onPick: pick(f) });
     } else {
-      for (const f of homes) model.push({ kind: 'item', f, onPick: go(f) });
-      if (drives.length) {
-        model.push({ kind: 'sep', label: 'UNIDADES' });
-        for (const f of drives) model.push({ kind: 'item', f, onPick: go(f) });
+      if (mounts.length) {
+        model.push({ kind: 'sep', label: 'SHARES DEL NAS' });
+        for (const f of mounts) model.push({ kind: 'item', f, onPick: go(f) });
       }
-      if (homes.length && entries.length) model.push({ kind: 'sep', label: 'RECIENTES' });
-      for (const f of entries) model.push({ kind: 'item', f, onPick: pick(f) });
+      for (const f of homes) model.push({ kind: 'item', f, onPick: go(f) });
+      // "/" solo tiene sentido si aporta algo: en un NAS, con los shares ya
+      // de arriba, "/" es el interior del contenedor y lo unico que hay ahi es
+      // usr, var, proc... Se esconde para no llenar la raiz de ruido.
+      const raiz = drives.filter((d) => !mounts.some((m) => d.startsWith(m.path)));
+      const sobrante = raiz.filter((d) => !mounts.length || d !== '/');
+      if (sobrante.length) {
+        model.push({ kind: 'sep', label: 'UNIDADES' });
+        for (const f of sobrante) model.push({ kind: 'item', f, onPick: go(f) });
+      }
+      if (entries.length) {
+        if (homes.length) model.push({ kind: 'sep', label: 'RECIENTES' });
+        for (const f of entries) model.push({ kind: 'item', f, onPick: pick(f) });
+      }
     }
     filesModel = model;
     renderFiles();
@@ -1762,15 +1796,27 @@
   function connect() {
     clearTimeout(reconnectTimer);
     try {
-      ws = new WebSocket('ws://127.0.0.1:8000/ws');
+      ws = new WebSocket(_jarvisWsUrl());
     } catch {
       reconnectTimer = setTimeout(connect, 3000);
       return;
     }
+
+// --- Enlace con el cerebro -------------------------------------------------
+// El token lo inyecta el servidor al servir la pagina (ver _inyecta_token en
+// brain/main.py): window.JARVIS_TOKEN_URL = "?token=...". Sin el no hay WS.
+// Y la URL sale de location, no de 127.0.0.1: en un NAS se entra por la IP y
+// el 127.0.0.1 del navegador es el del PC del usuario, no el del servidor.
+function _jarvisWsUrl() {
+  const esquema = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  const token = (typeof window !== 'undefined' && window.JARVIS_TOKEN_URL) || '';
+  return esquema + location.host + '/ws' + token;
+}
+
     ws.onmessage = (e) => {
       let d;
       try { d = JSON.parse(e.data); } catch { return; }
-      if (d.type === 'assistant_reply' && d.text) {
+      if (d.type === 'assistant_reply' && d.text && d.persisted !== false) {
         if (!cameraMode.hidden) setCameraStatus(d.text);
         addMsg('jarvis', d.text);
         ttSet('RESPONDIENDO', 'speak');
@@ -2221,11 +2267,35 @@
     }
     return 'rgba(11, 16, 32, ' + alpha + ')';
   }
+  function tonoHue(hex) {
+    const m = /^#([0-9a-f]{6})$/i.exec(String(hex || ''));
+    if (!m) return null;
+    const n = parseInt(m[1], 16), r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    const mx = Math.max(r, g, b) / 255, mn = Math.min(r, g, b) / 255;
+    if (mx === mn) return 0;
+    const d = mx - mn;
+    let h = mx === r / 255 ? ((g - b) / 255 / d) % 6 : mx === g / 255 ? (b - r) / 255 / d + 2 : (r - g) / 255 / d + 4;
+    return ((h * 60) + 360) % 360;
+  }
   async function jarvisTheme() {
     try {
-      const j = await (await fetch('http://127.0.0.1:8000/api/config')).json();
+      const j = await (await fetch((location.origin || 'http://127.0.0.1:8000') + '/api/config')).json();
       const c = j.config; if (!c) return;
       const T = c.theme || {}, M = c.messages || {}, O = c.orb || {}, A = c.anims || {};
+      // Tinte (theme.orb1) y tamaño (orb.size) del orbe: el motor 3D no
+      // expone paleta, así que van como filtro y escala CSS sobre el marco.
+      // No pisa la animación del canvas (brightness) ni el translate del
+      // parallax: son propiedades distintas sobre elementos distintos.
+      try {
+        const stg = document.getElementById('orbStage');
+        if (stg) {
+          const hb = tonoHue('#38e1ff'), ht = tonoHue(T.orb1);
+          stg.style.filter = (hb !== null && ht !== null && Math.abs(ht - hb) > 1)
+            ? 'hue-rotate(' + Math.round(ht - hb) + 'deg)' : '';
+          const sz = Math.max(0.5, Math.min(1.5, +(O.size || 1)));
+          stg.style.scale = sz === 1 ? '' : String(sz);
+        }
+      } catch (e) { /* decorativo: el tema sigue aplicándose */ }
       let st = document.getElementById('jarvis-theme');
       if (!st) { st = document.createElement('style'); st.id = 'jarvis-theme'; document.head.appendChild(st); }
       const inten = 1 + ((+A.intensity || 70) / 200);
@@ -2245,6 +2315,12 @@
         '.app-tile:focus-visible,.side-tab:focus-visible{outline-color:' + T.accent + '!important;}';
       const stage = document.getElementById('orbStage');
       if (stage) stage.style.display = O.enabled ? '' : 'none';
+      // Con el orbe apagado, el motor 3D TIENE QUE PARAR. Antes solo se
+      // ocultaba el canvas y el bucle seguia a 60 fps por debajo, gastando
+      // CPU y GPU con nada en pantalla.
+      if (window.__jarvisOrb && typeof window.__jarvisOrb.setVisible === 'function') {
+        try { window.__jarvisOrb.setVisible(!!O.enabled); } catch (e) { /* todavia no */ }
+      }
       const sp = +(O.speed || 1);
       const anim = (!A.enabled || !O.enabled) ? 'none'
         : (A.orb_anim === 'spin' ? 'jarvisSpin ' + (4 / sp) + 's linear infinite'

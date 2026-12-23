@@ -9,8 +9,11 @@
 
 import { Bridge, emiteEvento } from "./coucou/_js/core/bridge.js";
 import { State } from "./coucou/_js/core/state.js";
-import { montaMascotas, muestra, sincroniza, montaAvatares, activa, fijaFoco, sustituyeMochiDelSoltar } from "./jarvis-mascotas.js";
+import { activa, fijaFoco, montaMascotas, montaAvatares, muestra, sincroniza } from "./jarvis-mascotas.js";
 
+// El brain exige token en el WebSocket (brain/auth.py). En el notch lo pide
+// el proceso principal por el preload; el "?" se resuelve solo cuando llega.
+let _qs = "?";
 const CEREBRO = "ws://127.0.0.1:8000/ws";
 const MAIN = "jarvis";
 
@@ -27,19 +30,19 @@ function enganchaAtajos() {
   api.onIslandToggle?.(() => emiteEvento("tray", "open"));
 }
 
-// Los verbos son los de Coucou (views/hooks.ts), no traducciones inventadas.
+// El ticker pinta el verbo tal cual, sin pasar por las traducciones.
 const VERBO = {
-  Bash: "Runs", PowerShell: "Runs", run_command: "Runs",
-  Read: "Reads", view_file: "Reads", read_file: "Reads",
-  Write: "Writes", write_to_file: "Writes",
-  Edit: "Edits", replace_file_content: "Edits", str_replace: "Edits",
-  Glob: "Searches", Grep: "Searches", search: "Searches",
-  WebSearch: "Searches the web", search_web: "Searches the web",
-  WebFetch: "Fetches", read_url_content: "Fetches",
-  TodoWrite: "Tasks", Task: "Agent", LS: "Lists",
-  NotebookEdit: "Notebook",
-  view: "Reads", read: "Reads", write: "Writes", edit: "Edits",
-  glob: "Searches", grep: "Searches", bash: "Runs",
+  Bash: "Ejecuta", PowerShell: "Ejecuta", run_command: "Ejecuta",
+  Read: "Lee", view_file: "Lee", read_file: "Lee",
+  Write: "Escribe", write_to_file: "Escribe",
+  Edit: "Edita", replace_file_content: "Edita", str_replace: "Edita",
+  Glob: "Busca", Grep: "Busca", search: "Busca",
+  WebSearch: "Busca en la web", search_web: "Busca en la web",
+  WebFetch: "Lee la web", read_url_content: "Lee la web",
+  TodoWrite: "Tareas", Task: "Agente", LS: "Lista",
+  NotebookEdit: "Cuaderno",
+  view: "Lee", read: "Lee", write: "Escribe", edit: "Edita",
+  glob: "Busca", grep: "Busca", bash: "Ejecuta",
 };
 
 const ESTADO = {
@@ -61,7 +64,12 @@ function normaliza(s) {
 
 function conecta() {
   let ws;
-  try { ws = new WebSocket(CEREBRO); } catch (e) { return; }
+  if (_qs === "?" && window.jarvisNotchNet) {
+    window.jarvisNotchNet.query().then((q) => { _qs = q || ''; conecta(); })
+      .catch(() => { _qs = ''; conecta(); });
+    return;
+  }
+  try { ws = new WebSocket(CEREBRO + _qs); } catch (e) { return; }
 
   ws.onclose = () => setTimeout(conecta, 4000);
   ws.onerror = () => { /* onclose reintenta */ };
@@ -74,11 +82,17 @@ function conecta() {
     let m;
     try { m = JSON.parse(ev.data); } catch (e) { return; }
     if (!m || typeof m !== "object") return;
+    if (m.type === "desktop_wake" && m.source === "clap") {
+      void window.jarvisNotchAPI?.openBoard?.().catch((e) => {
+        console.warn("[JARVIS] No pude abrir Win+J por palmadas:", e.message);
+      });
+      return;
+    }
 
     // Herramienta: un paso mas del ticker.
     if (m.type === "tool" && m.tool) {
       ensure();
-      const label = VERBO[m.tool] || "Agent";
+      const label = VERBO[m.tool] || "Agente";
       const detail = m.detail || m.file || m.path || m.command || "";
       State.appendStep(MAIN, paso(label, detail));
       State.updateTask(MAIN, ESTADO[m.state] || "working");
@@ -97,7 +111,7 @@ function conecta() {
       if (estado) State.updateTask(MAIN, estado);
       const herramienta = datos.herramienta || datos.tool;
       if (herramienta && !datos.terminado) {
-        State.appendStep(MAIN, paso(VERBO[herramienta] || "Agent", datos.detalle || datos.detail || ""));
+        State.appendStep(MAIN, paso(VERBO[herramienta] || "Agente", datos.detalle || datos.detail || ""));
       }
       if (datos.terminado) {
         State.updateTask(MAIN, "finished");
@@ -143,11 +157,21 @@ const consulta = { ultima: {}, tarea: null };
 
 async function miraApps() {
   try {
-    const r = await fetch("http://127.0.0.1:8000/api/apps", { cache: "no-store" });
+    // /api/apps pide token desde que el cerebro protege todas sus rutas. Lo da
+    // el preload (window.jarvisNotchNet); sin el se sale por el catch de abajo,
+    // que es lo que pasaba antes de que existiera la proteccion.
+    const t = (window.jarvisNotchNet && window.jarvisNotchNet.token)
+      ? (await window.jarvisNotchNet.token()) : '';
+    const r = await fetch("http://127.0.0.1:8000/api/apps", {
+      cache: "no-store",
+      headers: t ? { "X-Jarvis-Token": t } : {},
+    });
     const d = await r.json();
     if (!d || !d.ok || !d.apps) return;
     ensure();
+    for (const [pastilla, info] of Object.entries(d.agentes || {})) miraAgente(pastilla, info);
     for (const [pastilla, info] of Object.entries(d.apps)) {
+      if (d.agentes && d.agentes[pastilla]) continue;
       const tarea = State.tasks.find((t) => t.id === pastilla);
       if (!tarea) continue;
       const antes = consulta.ultima[pastilla];
@@ -156,12 +180,32 @@ async function miraApps() {
       consulta.ultima[pastilla] = ahora;
       State.updateTask(pastilla, ahora ? "working" : "idle");
       // Un paso solo cuando cambia: si no, el ticker se llenaria de ruido.
-      State.appendStep(pastilla, paso("Runs", ahora ? (info.procesos && info.procesos[0]) || tarea.name : "closed"));
+      if (antes !== undefined) State.appendStep(pastilla, ahora ? "Abierto" : "Cerrado");
     }
     State.notify();
   } catch (e) {
     /* el cerebro no esta: las pastillas se quedan como estaban */
   }
+}
+
+/** Lo que hace cada agente de verdad: sus últimas herramientas, no su proceso. */
+const vistos = {};
+function miraAgente(id, info) {
+  const tarea = State.tasks.find((t) => t.id === id);
+  if (!tarea) return;
+  State.integrations[id] = { data: {}, loaded: true, configured: !info.motivo, error: info.motivo || null };
+  const v = vistos[id] || (vistos[id] = { pasos: new Set(), trabajando: false });
+  for (const p of info.pasos) {
+    if (v.pasos.has(p.id)) continue;
+    v.pasos.add(p.id);
+    State.appendStep(id, paso(VERBO[p.tool] || String(p.tool).split("__").pop(), p.detalle));
+  }
+  if (info.trabajando && tarea.state !== "working") State.updateTask(id, "working");
+  if (!info.trabajando && v.trabajando) {
+    State.updateTask(id, "idle");
+    if (State.focusId !== id) State.setPillBadge(id, "finished");
+  }
+  v.trabajando = info.trabajando;
 }
 
 function empiezaMirada() {
@@ -170,90 +214,31 @@ function empiezaMirada() {
   consulta.tarea = setInterval(miraApps, 4000);
 }
 
-// ── Mascotas ─────────────────────────────────────────────────────────────────
-// Las mascotas de JARVIS (Jarvi, Vee, Opi y Buffi) son las de siempre: cada
-// pastilla lleva la suya y la isla pinta la de la pastilla con el foco. Van
-// ENCENDIDAS por defecto, que es lo que se quiere ver; el interruptor sigue
-// estando para volver a Mochi en caliente:
-//   __mascotas.activa(false)  -> vuelve Mochi, el de Coucou
-//   __mascotas.activa(true)   -> vuelven las nuestras
-//
-// El trabajo de estado (trabajando, compilando, pensando, pidiendo permiso) y
-// las florituras en reposo solo hacen falta si estan encendidas.
-let QUIERO_MASCOTAS = true;
-
-// Espera a que Coucou haya montado la isla: el contenedor de la mascota no
-// existe hasta entonces.
-function esperaIsla() {
-  const ancla = document.querySelector("#bot-canvas") && document.querySelector("#bot-canvas").parentElement;
-  if (!ancla) { setTimeout(esperaIsla, 300); return; }
-  // En la secuencia de soltar un archivo Coucou pinta su propio Mochi dentro de
-  // su lienzo. Se cambia ese dibujo por la mascota que este enfocada, para que
-  // las cuatro tengan la animacion y no salga Mochi a medio notch.
-  sustituyeMochiDelSoltar();
-  // ponMascotas enciende de verdad (activa + monta): montaMascotas a secas
-  // solo crea el lienzo y se queda con Mochi delante.
-  ponMascotas(QUIERO_MASCOTAS);
-  // Los avatares van en las pastillas, que Coucou vuelve a pintar cuando
-  // cambian los agentes: se revisa cada poco por si aparece alguna nueva.
-  montaAvatares();
-  setInterval(montaAvatares, 2000);
-}
-
-function sigueElFoco() {
-  // Cada vez que Coucou cambia de pastilla, la mascota tambien.
-  let ultimoFoco = null;
-  let ultimoEstado = null;
-  setInterval(() => {
-    const foco = State.focusId || MAIN;
-    if (foco !== ultimoFoco) { ultimoFoco = foco; muestra(foco); }
-    const tarea = State.tasks.find((t) => t.id === foco);
-    const estado = (tarea && tarea.status) || "idle";
-    if (estado !== ultimoEstado) { ultimoEstado = estado; sincroniza(estado); }
-  }, 500);
-}
-
-// El interruptor. La fuente de verdad es esta variable; __mascotas.activa solo
-// aplica el cambio. Antes el puente reconfirmaba el valor apagado cada medio
-// segundo y por eso no se podia encender a mano.
-setInterval(() => {
-  if (!window.__mascotas) return;
-  fijaFoco(State.focusId || MAIN);
-  // Los avatares de las pastillas van siempre; la mascota grande solo si esta
-  // encendida, porque si no manda Mochi.
-  montaAvatares();
-  // Se reconfirma por ponMascotas y no por montaMascotas: Coucou vuelve a
-  // pintar su boton cuando cambia algo, y si solo se montara, el interruptor
-  // se quedaria apagado sin querer aunque aqui siga puesto.
-  ponMascotas(QUIERO_MASCOTAS);
-}, 900);
-
-function ponMascotas(on) {
-  QUIERO_MASCOTAS = !!on;
-  if (!window.__mascotas) return QUIERO_MASCOTAS;
-  window.__mascotas.activa(QUIERO_MASCOTAS);
-  if (QUIERO_MASCOTAS) {
-    const ancla = document.querySelector("#bot-canvas");
-    if (ancla) { montaMascotas(ancla.parentElement); montaAvatares(); }
+let focoMascota;
+let estadoMascota;
+const vistasConMascotas = new Set(["overview", "prompt", "settings", "upload"]);
+State.subscribe(() => {
+  if (State.mode !== "expanded" || !vistasConMascotas.has(State.view)) {
+    activa(false);
+    focoMascota = estadoMascota = undefined;
+    return;
   }
-  return QUIERO_MASCOTAS;
-}
+  const ancla = document.getElementById("bot-canvas")?.parentElement;
+  if (!ancla) return;
+  const foco = State.focusId || MAIN;
+  const estado = State.effectiveState;
+  fijaFoco(foco);
+  activa(true);
+  montaMascotas(ancla);
+  if (foco !== focoMascota) muestra(foco);
+  if (estado !== estadoMascota) sincroniza(estado);
+  focoMascota = foco;
+  estadoMascota = estado;
+  requestAnimationFrame(() => {
+    if (State.mode === "expanded" && vistasConMascotas.has(State.view)) montaAvatares();
+  });
+});
 
 conecta();
 empiezaMirada();
 enganchaAtajos();
-sigueElFoco();
-
-// Enganche de pruebas: deja ver que pastilla tiene el foco y cuales existen.
-globalThis.__isla = {
-  foco: () => State.focusId,
-  pastillas: () => State.tasks.map((t) => ({ id: t.id, nombre: t.name, estado: t.status })),
-  mascota: () => (globalThis.__mascotas ? globalThis.__mascotas.activo() : null),
-  mascotas: (on) => (on === undefined ? QUIERO_MASCOTAS : ponMascotas(on)),
-};
-
-if (document.readyState === "loading") {
-  document.addEventListener("DOMContentLoaded", esperaIsla);
-} else {
-  esperaIsla();
-}

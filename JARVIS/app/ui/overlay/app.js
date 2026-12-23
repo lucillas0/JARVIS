@@ -13,9 +13,12 @@
   const readerText = $('readerText');
   const readerImg = $('readerImg');
   const readerAskInput = $('readerAskInput');
+  const readerGallery = $('readerGallery');
+  const readerPosition = $('readerPosition');
   let readerZoom = 15;       // tamaño de letra en px para documentos
   let readerImgScale = 1;    // zoom de la imagen
   let _readerPath = null;
+  let galleryPhotos = [];
 
   // Resaltado de código de una sola pasada (escáner por línea): nunca anida
   // <span> dentro de <span> (el anterior aplicaba regex en cadena y rompía
@@ -142,7 +145,25 @@
     }
   }
 
-  function openReader(path, name) {
+  function collectPhotos(path, name) {
+    const listed = filesModel.filter(({ kind, f }) => kind === 'item' && f.type !== 'folder'
+      && typeof f.path === 'string' && IMG_RE.test(f.path)).map(({ f }) => f);
+    const available = listed.some((photo) => photo.path === path) ? listed
+      : cards.map(({ el }) => ({ path: el._path, name: el.querySelector('.fname')?.textContent }))
+        .filter((photo) => photo.path && IMG_RE.test(photo.path));
+    const unique = new Map(available.map((photo) => [photo.path, photo]));
+    if (!unique.has(path)) unique.set(path, { path, name });
+    return [...unique.values()];
+  }
+
+  function switchPhoto(direction) {
+    if (reader.hidden || galleryPhotos.length < 2) return;
+    const current = galleryPhotos.findIndex((photo) => photo.path === _readerPath);
+    const photo = galleryPhotos[(current + direction + galleryPhotos.length) % galleryPhotos.length];
+    openReader(photo.path, photo.name, galleryPhotos);
+  }
+
+  function openReader(path, name, photos = null) {
     if (!path) return;
     _readerPath = path;
     readerTitle.textContent = name || path.split(/[\\/]/).pop() || path;
@@ -150,11 +171,18 @@
     readerImgScale = 1;
     reader.classList.remove('mode-text', 'mode-image', 'mode-html', 'mode-code');
     if (IMG_RE.test(path)) {
+      galleryPhotos = photos || collectPhotos(path, name);
+      readerGallery.hidden = galleryPhotos.length < 2;
+      readerPosition.textContent = (galleryPhotos.findIndex((photo) => photo.path === path) + 1)
+        + ' / ' + galleryPhotos.length;
       reader.classList.add('mode-image');
       readerImg.style.transform = 'scale(1)';
+      readerImg.alt = readerTitle.textContent;
       readerImg.src = fileUrl(path);
       return (reader.hidden = false);
     }
+    galleryPhotos = [];
+    readerGallery.hidden = true;
     reader.classList.add('mode-text');
     readerImg.removeAttribute('src');
     const isCode = CODE_RE.test(extName(path));
@@ -184,6 +212,8 @@
   function closeReader() {
     reader.hidden = true;
     _readerPath = null;
+    galleryPhotos = [];
+    readerGallery.hidden = true;
   }
 
   function askJarvisAboutDoc() {
@@ -201,6 +231,8 @@
   }
 
   $('readerClose').addEventListener('click', closeReader);
+  $('readerPrevious').addEventListener('click', () => switchPhoto(-1));
+  $('readerNext').addEventListener('click', () => switchPhoto(1));
   $('readerZoomIn').addEventListener('click', () => {
     if (reader.classList.contains('mode-image')) {
       readerImgScale = Math.min(6, readerImgScale * 1.2);
@@ -541,7 +573,7 @@
     dropArea.classList.remove('drag-over');
     const files = Array.from(e.dataTransfer?.files || []);
     for (const f of files) {
-      const p = f.path || f.name;
+      const p = window.overlayAPI?.pathForFile?.(f) || f.name;
       createCard({ path: p, name: f.name || p, size: f.size });
     }
     dropHint.style.display = 'none';
@@ -558,9 +590,11 @@
   if (window.overlayAPI?.onPerf) {
     window.overlayAPI.onPerf((d) => {
       perfCpu.style.width = d.cpu + '%';
+      perfCpu.closest('.perf-row')?.style.setProperty('--gauge-value', d.cpu + '%');
       perfCpu.classList.toggle('high', d.cpu > 80);
       perfCpuTxt.textContent = d.cpu + '%';
       perfMem.style.width = d.mem + '%';
+      perfMem.closest('.perf-row')?.style.setProperty('--gauge-value', d.mem + '%');
       perfMem.classList.toggle('high', d.mem > 80);
       perfMemTxt.textContent = d.mem + '% (' + d.memUsedGb.toFixed(1) + '/' + d.memTotalGb.toFixed(1) + ' GB)';
     });
@@ -661,57 +695,12 @@
   // clases CSS porque la ventana del overlay se reutiliza: reponer una
   // clase no siempre reinicia su animación, y esto sí la reinicia siempre.
   // ============================================================= //
-  // Secuencia de arranque en tres actos, en este orden exacto:
-  //  1. Los laterales desde su lado: apps (izquierda), chat + monitor (derecha).
-  //  2. La barra de arriba (EN LÍNEA) cayendo desde arriba.
-  //  3. JARVIS: el orbe aparece y se dibuja capa a capa, igual que en la
-  //     ventana principal (es el mismo orbe, mismo render).
-  const BOOT_EASE = 'cubic-bezier(0.16, 0.84, 0.28, 1)';
-  const BOOT_STEPS = [
-    // Sin blur en los paneles grandes: animar blur + backdrop-blur juntos
-    // tira fotogramas y el panel salta de vacío a completo de golpe. Con solo
-    // opacidad y desplazamiento entra suave en cualquier GPU.
-    { sel: '.side-widget', delay: 40, dur: 620,
-      from: { opacity: 0, transform: 'translateX(-34px) scale(0.985)' },
-      to: { opacity: 1, transform: 'none' } },
-    { sel: '#closeBtn', delay: 90, dur: 440,
-      from: { opacity: 0, transform: 'scale(0.55)' },
-      to: { opacity: 1, transform: 'none' } },
-    { sel: '#mainBtn', delay: 150, dur: 440,
-      from: { opacity: 0, transform: 'scale(0.55)' },
-      to: { opacity: 1, transform: 'none' } },
-    { sel: '#gesturesBtn', delay: 210, dur: 440,
-      from: { opacity: 0, transform: 'scale(0.55)' },
-      to: { opacity: 1, transform: 'none' } },
-    { sel: '.right-column', delay: 150, dur: 620,
-      from: { opacity: 0, transform: 'translateX(34px) scale(0.985)' },
-      to: { opacity: 1, transform: 'none' } },
-    { sel: '.think-tree', delay: 560, dur: 560,
-      from: { opacity: 0, transform: 'translateY(-14px)', filter: 'blur(2px)' },
-      to: { opacity: 1, transform: 'none', filter: 'none' } },
-    { sel: '.workspace', delay: 420, dur: 620,
-      from: { opacity: 0, transform: 'translateY(14px) scale(0.99)' },
-      to: { opacity: 1, transform: 'none' } },
-    { sel: '.drop-hint', delay: 700, dur: 800,
-      from: { opacity: 0 }, to: { opacity: 1 } },
-    { sel: '.orb-stage', delay: 950, dur: 900,
-      from: { opacity: 0, transform: 'scale(0.55)', filter: 'blur(6px)' },
-      to: { opacity: 1, transform: 'none', filter: 'none' } },
-    { sel: '#imgLayer', delay: 650, dur: 600,
-      from: { opacity: 0 }, to: { opacity: 1 } },
-  ];
-
-  // El orbe puede aún no existir (los módulos cargan en paralelo): se espera
-  // unos cuantos frames antes de resignarse. Velocidad pausada y elegante:
-  // la construcción completa dura unos 4 segundos.
-  function playOrbIntro() {
-    if (window.__jarvisOrb) { window.__jarvisOrb.playIntro({ speed: 0.7 }); return; }
-    let tries = 0;
-    const wait = () => {
-      if (window.__jarvisOrb) window.__jarvisOrb.playIntro({ speed: 0.7 });
-      else if (++tries < 90) requestAnimationFrame(wait);
-    };
-    requestAnimationFrame(wait);
+  function cabecerasCerebro() {
+    if (window.jarvisNet && window.jarvisNet.token) {
+      return window.jarvisNet.token().then((t) => (t ? { 'X-Jarvis-Token': t } : {}))
+        .catch(() => ({}));
+    }
+    return Promise.resolve({});
   }
 
   // Los ajustes de /config mandan sobre el ajuste de Windows: el señor ha
@@ -721,7 +710,8 @@
   function animPrefs() {
     if (animCache) return { enabled: animCache.enabled };
     animCache = { enabled: true };
-    fetch('http://127.0.0.1:8000/api/config')
+    cabecerasCerebro()
+      .then((h) => fetch('http://127.0.0.1:8000/api/config', { headers: h }))
       .then((r) => r.json())
       .then((j) => {
         const a = (j.config && j.config.anims) || {};
@@ -731,226 +721,42 @@
     return { enabled: animCache.enabled };
   }
 
-  let lastBootAt = 0;
-  let bootToken = 0;
+  let entrance = null;
+  let entered = false;
+
   function bootSequence() {
-    lastBootAt = Date.now();
-    runBootSequence(++bootToken);
+    if (entered) return;
+    entered = true;
+    document.body.classList.remove('preboot');
+    window.__jarvisOrb?.skipIntro();
+    if (animPrefs().enabled && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      entrance = document.querySelector('.hud-core')?.animate(
+        [{ opacity: 0.35, transform: 'scale(.985)' }, { opacity: 1, transform: 'none' }],
+        { duration: 180, easing: 'ease-out' },
+      );
+    }
   }
 
-  function runBootSequence(my) {
-    const p = animPrefs();
-    if (!p.enabled) {
-      document.body.classList.remove('preboot');
-      if (window.__jarvisOrb) window.__jarvisOrb.skipIntro();
+  window.overlayAPI?.onBoot?.(bootSequence);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) {
+      entered = false;
+      entrance?.cancel();
+      document.body.classList.add('preboot');
       return;
     }
-    armBootSafety(my);
-    // Blindaje: se oculta todo por estilo directo ANTES de quitar el vacío.
-    // Aunque preboot hubiera fallado, el primer fotograma tras esta tarea ya
-    // sale oculto, y las animaciones WAAPI toman el relevo desde ahí.
-    const hiddenEls = [];
-    for (const step of BOOT_STEPS) {
-      for (const el of document.querySelectorAll(step.sel)) {
-        el.style.opacity = '0';
-        hiddenEls.push(el);
-      }
-    }
-    // Las tarjetas se ocultan AQUÍ MISMO, en la misma tarea que el panel. Antes
-    // solo se ocultaba el panel: al desvanecerse dejaba ver la rejilla COMPLETA
-    // de golpe (las tarjetas ya venían pintadas desde la carga) y la cascada
-    // empezaba 200 ms después. Ese era el frame que el señor veía.
-    for (const el of document.querySelectorAll('#sideList .app-tile, #sideList .file-tile')) {
-      el.style.opacity = '0';
-      hiddenEls.push(el);
-    }
-    // El orbe se apaga AQUÍ MISMO, en la misma tarea y antes de quitar el
-    // vacío: como la ventana se reutiliza, el orbe podía estar ya construido
-    // de la vez anterior y se veía completo unos milisegundos hasta que la
-    // reconstrucción lo volvía a esconder. Ese era el instante que se veía.
-    if (window.__jarvisOrb) window.__jarvisOrb.parkIntro();
-    else {
-      let tries = 0;
-      const wait = () => {
-        if (my !== bootToken) return;
-        if (window.__jarvisOrb) window.__jarvisOrb.parkIntro();
-        else if (++tries < 30) requestAnimationFrame(wait);
-      };
-      requestAnimationFrame(wait);
-    }
-    for (const step of BOOT_STEPS) {
-      for (const el of document.querySelectorAll(step.sel)) {
-        if (!el.animate) { try { el.style.opacity = ''; } catch (e) { /* noop */ } continue; }
-        const a = el.animate([step.from, step.to], {
-          duration: step.dur, delay: step.delay, easing: BOOT_EASE, fill: 'both',
-        });
-        // Al terminar, primero se limpia el estilo directo y LUEGO se suelta
-        // la animación: al revés habría un parpadeo a invisible.
-        const done = () => {
-          try { el.style.opacity = ''; } catch (e) { /* noop */ }
-          try { a.cancel(); } catch (e) { /* noop */ }
-        };
-        trackBootAnim(a, done);
-      }
-    }
-    const frame = $('bootFrame');
-    if (frame && frame.animate) {
-      trackBootAnim(frame.animate(
-        [{ boxShadow: 'inset 0 0 90px 10px rgba(127,184,216,0.32)' },
-         { boxShadow: 'inset 0 0 0 0 rgba(127,184,216,0)' }],
-        { duration: 850, easing: 'ease-out', fill: 'both' },
-      ));
-    }
-    // Quitar el estado vacío y arrancar las animaciones en la MISMA tarea: si
-    // se hiciera en pasos separados, el navegador podría pintar un fotograma
-    // con la pizarra ya montada antes de empezar a animarse. Los estilos
-    // directos se limpian al terminar cada animación para no pelearse después.
-    document.body.classList.remove('preboot');
-    const clearHidden = () => { for (const el of hiddenEls) { try { el.style.opacity = ''; } catch (e) { /* noop */ } } };
-    setTimeout(() => { if (my === bootToken) clearHidden(); }, 1900);
-    // Cada arranque invalida los temporizadores del anterior: si se abre y se
-    // cierra rápido, un setTimeout viejo podía disparar su animación encima de
-    // la pizarra ya montada y se veía repetirse. El orbe es el tercer acto,
-    // así que se construye cuando su marco ya ha entrado. La cascada arranca
-    // MIENTRAS el panel aún está entrando para que las tarjetas nunca se vean
-    // completas y quietas antes de animarse.
-    setTimeout(() => { if (my === bootToken) playOrbIntro(); }, 980);
-    // La cascada arranca en la MISMA tarea que el panel, no 200 ms después: así
-    // cada tarjeta entra mientras el panel se abre y nunca se ve la rejilla
-    // entera antes de tiempo. `fill:'both'` las mantiene invisibles durante su
-    // retardo, de modo que el primer fotograma solo enseña el panel y la
-    // primera tarjeta.
-    staggerSideTiles();
-  }
-
-  // Las tarjetas de apps/archivos entran en cascada junto con el panel: es lo
-  // que más se nota y más sensación premium da. Sin tope de tarjetas, pero con
-  // el retardo acotado para que la cola no eternice la entrada.
-  function staggerSideTiles() {
-    const tiles = document.querySelectorAll('#sideList .app-tile, #sideList .file-tile');
-    let i = 0;
-    for (const el of tiles) {
-      if (!el.animate) continue;
-      const a = el.animate(
-        [{ opacity: 0, transform: 'translateY(12px) scale(0.96)' },
-         { opacity: 1, transform: 'none' }],
-        // La primera tarjeta entra junto al panel (40 ms) y el resto se reparten
-        // la entrada: nunca puede verse la rejilla entera de una vez.
-        { duration: 320, delay: 40 + Math.min(i * 26, 520), easing: BOOT_EASE, fill: 'both' },
-      );
-      trackBootAnim(a);
-      i++;
-    }
-  }
-
-  // Todas las animaciones del arranque se guardan para poder cancelarlas al
-  // ocultar: si no, al reabrir seguirían a medias y se mezclarían con el nuevo
-  // arranque, y se vería la pizarra a medio montar.
-  const bootAnims = new Set();
-  function trackBootAnim(a, done) {
-    bootAnims.add(a);
-    const drop = () => { try { if (done) done(); } catch (e) { /* noop */ } bootAnims.delete(a); };
-    if (a.finished) a.finished.then(drop).catch(drop);
-    else drop();
-  }
-  function cancelBootAnims() {
-    for (const a of bootAnims) {
-      try { a.cancel(); } catch (e) { /* noop */ }
-    }
-    bootAnims.clear();
-  }
-
-  // La ventana del overlay se reutiliza: al ocultarse vuelve a quedar vacía,
-  // para que la próxima apertura no enseñe nada hasta que empiece la entrada.
-  // Además se hace por visibilitychange y no solo por IPC: así da igual por
-  // qué camino se oculte la ventana, la página se aparca a sí misma sin
-  // depender de que llegue el mensaje.
-  function parkOverlay() {
-    bootToken++;
-    cancelBootAnims();
-    document.body.classList.add('preboot');
-    if (window.__jarvisOrb) window.__jarvisOrb.parkIntro();
-  }
-  if (window.overlayAPI && window.overlayAPI.onHide) {
-    window.overlayAPI.onHide(() => {
-      parkOverlay();
-      // Se avisa DESPUÉS de pintar el vacío (dos fotogramas): así Windows
-      // guarda como última imagen la pizarra vacía y no la montada. Si al
-      // reabrir enseña un fotograma viejo, enseña el vacío.
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        try { if (window.overlayAPI.hiddenDone) window.overlayAPI.hiddenDone(); } catch (e) { /* noop */ }
-      }));
-    });
-  }
-  // Al mostrar la ventana, el compositor de Windows puede enseñar todavía la
-  // última imagen que tenía en memoria. Aquí, ya con la ventana visible, se le
-  // pide un fotograma real y solo cuando el navegador confirma que lo ha
-  // pintado se permite que empiece el arranque. Así lo primero que se ve en
-  // pantalla es la pizarra vacía de `preboot`, nunca la montada.
-  if (window.overlayAPI && window.overlayAPI.onPaintProbe) {
-    window.overlayAPI.onPaintProbe(() => {
-      requestAnimationFrame(() => requestAnimationFrame(() => {
-        try { if (window.overlayAPI.painted) window.overlayAPI.painted(); } catch (e) { /* noop */ }
-      }));
-    });
-  }
-
-  // Antes de mostrarse, el proceso principal pide dejar la pizarra vacía y
-  // espera confirmación (tras pintar). Así es imposible enseñarla montada,
-  // pase lo que pase con el estado anterior.
-  if (window.overlayAPI && window.overlayAPI.onPrepare) {
-    window.overlayAPI.onPrepare(() => {
-      parkOverlay();
-      // OJO: aquí la ventana sigue OCULTA y con la ventana oculta el navegador
-      // congela requestAnimationFrame, así que nunca llegaría la confirmación
-      // (la esperando el proceso principal antes de mostrar). Por eso el vacío
-      // se confirma con macrotareas: `preboot` oculta por CSS y se aplica al
-      // primer reflow, sin depender de que se pinte un fotograma.
-      setTimeout(() => setTimeout(() => {
-        try { if (window.overlayAPI.prepared) window.overlayAPI.prepared(); } catch (e) { /* noop */ }
-      }));
-    });
-  }
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'hidden') parkOverlay();
-  });
-  // La red de seguridad se arma SOLO cuando llega el arranque. Antes vivía
-  // al cargar la página y quitaba el estado vacío a los 6 s, muchísimo antes
-  // de que el señor pulsara Win+J: la pizarra se quedaba ya montada y luego
-  // la animación se repetía encima. Ese era el parpadeo que se veía.
-  function armBootSafety(my) {
-    setTimeout(() => {
-      if (my !== bootToken) return;
-      if (document.body.classList.contains('preboot')) {
-        document.body.classList.remove('preboot');
-        if (window.__jarvisOrb && !window.__jarvisOrb.isIntroStarted()) {
-          window.__jarvisOrb.skipIntro();
-        }
-      }
-    }, 3000);
-  }
-
-  // El overlay se reutiliza entre Win+J y la ventana se muestra DESPUÉS de
-  // que la página cargue. Por eso el arranque no se dispara al cargar, sino
-  // cuando el proceso principal dice "ya puedes mostrarte" (overlay:boot):
-  // así la animación se ve entera desde el primer fotograma visible.
-  if (window.overlayAPI && window.overlayAPI.onBoot) {
-    window.overlayAPI.onBoot(() => bootSequence());
-  }
-  // Si la orden de arranque se perdiera (IPC roto), la pizarra quedaría vacía
-  // para siempre. Este vigilante solo actúa si la ventana está VISIBLE y sigue
-  // vacía varios segundos después: mientras está oculta no toca nada.
-  setInterval(() => {
-    if (document.visibilityState !== 'visible') return;
-    if (!document.body.classList.contains('preboot')) return;
-    if (Date.now() - lastBootAt < 5000) return;
     bootSequence();
-  }, 2000);
+  });
 
   // ============================================================= //
   // Widget apps / archivos
   // ============================================================= //
   const sideList = $('sideList');
+  const quickCount = $('quickCount');
+
+  function updateQuickCount(count, singular, plural) {
+    quickCount.textContent = count + ' ' + (count === 1 ? singular : plural);
+  }
   const tabApps = $('tabApps');
   const tabFiles = $('tabFiles');
   const fileNav = $('fileNav');
@@ -968,6 +774,8 @@
     tabFiles.classList.remove('active');
     fileNav.hidden = true;
     sideMode = 'apps';
+    tabApps.setAttribute('aria-pressed', 'true');
+    tabFiles.setAttribute('aria-pressed', 'false');
     if (appSearch) {
       appSearch.hidden = false;
       appSearch.placeholder = allApps.length
@@ -981,6 +789,8 @@
     tabApps.classList.remove('active');
     fileNav.hidden = false;
     sideMode = 'files';
+    tabApps.setAttribute('aria-pressed', 'false');
+    tabFiles.setAttribute('aria-pressed', 'true');
     if (appSearch) {
       appSearch.hidden = false;
       appSearch.placeholder = 'Buscar en esta carpeta';
@@ -1215,6 +1025,7 @@
     const hits = q
       ? allApps.filter((a) => a.name.toLowerCase().includes(q))
       : allApps;
+    updateQuickCount(hits.length, 'aplicación', 'aplicaciones');
 
     if (!hits.length) {
       const empty = document.createElement('div');
@@ -1232,7 +1043,6 @@
     // Si las tarjetas llegan tarde (la lista tarda en cargar), la cascada del
     // arranque ya pasó y aparecerían de golpe. Por eso se repite aquí siempre
     // que estemos dentro de un arranque: así nunca se ven completas y quietas.
-    if (Date.now() - lastBootAt < 2500) staggerSideTiles();
   }
 
   async function loadApps() {
@@ -1240,13 +1050,13 @@
       let apps = [];
       try { apps = await window.overlayAPI.getApps(); } catch { /* */ }
       allApps = apps || [];
-      if (appSearch) {
+      if (appSearch && sideMode === 'apps') {
         appSearch.placeholder = allApps.length
           ? 'Buscar entre ' + allApps.length + ' aplicaciones'
           : 'Buscar';
       }
     }
-    renderApps();
+    if (sideMode === 'apps') renderApps();
   }
 
   function filesSep(label) {
@@ -1283,6 +1093,7 @@
     const hits = q
       ? items.filter((b) => (b.f.name || '').toLowerCase().includes(q))
       : items;
+    updateQuickCount(hits.length, 'elemento', 'elementos');
 
     if (q) {
       if (!hits.length) {
@@ -1307,10 +1118,11 @@
       if (b.kind === 'sep') filesSep(b.label);
       else sideList.appendChild(fileTile(b.f, b.onPick));
     }
-    if (Date.now() - lastBootAt < 2500) staggerSideTiles();
   }
 
+  let fileLoad = 0;
   async function loadFiles() {
+    const request = ++fileLoad;
     filesModel = [];
     renderFiles();
     navPath.textContent = '…';
@@ -1318,6 +1130,7 @@
     try {
       listing = await window.overlayAPI.listDir(currentDir);
     } catch { /* */ }
+    if (sideMode !== 'files' || request !== fileLoad) return;
     if (!listing) {
       filesModel = [];
       navPath.textContent = 'No se pudo leer la carpeta.';
@@ -1517,6 +1330,7 @@
   function ttSet(title, cls) {
     if (!ttRoot || !ttTitle) return;
     ttTitle.textContent = title;
+    $('reactorState').textContent = title;
     ttCurrent = title;
     ttLastBeat = Date.now();
     ttRoot.classList.remove('think', 'speak', 'busy');
@@ -1759,10 +1573,23 @@
     } catch { /* noop */ }
   }
 
+  // El brain exige token en el WebSocket (brain/auth.py). En Electron lo pasa
+  // el proceso principal por el preload; en el navegador viene en la variable
+  // que el brain inyecta al servir /board.
+  let _wsQuery = (typeof window !== 'undefined' && window.JARVIS_TOKEN_URL) || '';
   function connect() {
     clearTimeout(reconnectTimer);
+    if (!_wsQuery && window.jarvisNet) {
+      window.jarvisNet.query().then((q) => { _wsQuery = q || ''; abrirWS(); })
+        .catch(() => { reconnectTimer = setTimeout(connect, 3000); });
+      return;
+    }
+    abrirWS();
+  }
+  function abrirWS() {
+    clearTimeout(reconnectTimer);
     try {
-      ws = new WebSocket('ws://127.0.0.1:8000/ws');
+      ws = new WebSocket('ws://127.0.0.1:8000/ws' + _wsQuery);
     } catch {
       reconnectTimer = setTimeout(connect, 3000);
       return;
@@ -1770,7 +1597,7 @@
     ws.onmessage = (e) => {
       let d;
       try { d = JSON.parse(e.data); } catch { return; }
-      if (d.type === 'assistant_reply' && d.text) {
+      if (d.type === 'assistant_reply' && d.text && d.persisted !== false) {
         if (!cameraMode.hidden) setCameraStatus(d.text);
         addMsg('jarvis', d.text);
         ttSet('RESPONDIENDO', 'speak');
@@ -1942,9 +1769,10 @@
   const camOverlay = $('camOverlay');
   const gesturesBtn = $('gesturesBtn');
   const handCursor = $('handCursor');
+  const gestureStatus = $('gestureStatus');
   let tracker = null;
   let grabbedCard = null;
-  let gestureScale = 1;
+  let handTarget = null;
 
   const GRAB_RADIUS = 220; // px alrededor del cursor para "agarrar" una tarjeta
 
@@ -1960,6 +1788,7 @@
   function hideHandPointer() {
     handPointerActive = false;
     handCursor.hidden = true;
+    setHandTarget(null);
   }
 
   function moveHandPointer() {
@@ -1987,13 +1816,13 @@
   }
 
   function processHandDrag(delta) {
-    const wa = window.screen;
-    const sensX = wa.availWidth / 6;
-    const sensY = wa.availHeight / 6;
+    if (!reader.hidden) return;
+    const sensX = window.innerWidth / 6;
+    const sensY = window.innerHeight / 6;
     handStagePos.x += delta.x * sensX;
     handStagePos.y += delta.y * sensY;
-    handStagePos.x = Math.max(0, Math.min(wa.availWidth, handStagePos.x));
-    handStagePos.y = Math.max(0, Math.min(wa.availHeight, handStagePos.y));
+    handStagePos.x = Math.max(0, Math.min(window.innerWidth - 1, handStagePos.x));
+    handStagePos.y = Math.max(0, Math.min(window.innerHeight - 1, handStagePos.y));
     moveHandPointer();
 
     if (!grabbedCard) {
@@ -2012,11 +1841,7 @@
     fitInScreen(grabbedCard);
   }
 
-  // ---- Modo tableta: el recuadro de la cámara se comporta como una
-  // superficie táctil. Mover los dedos mueve el puntero por toda la pizarra
-  // sin pellizcar nada, como se mueve el dedo en un trackpad.
-  const ZONA_TABLETA = 0.92;   // margen: no usar los bordes de la imagen
-  let punteroVivo = false;
+  const POINTER_TRAVEL = 0.66; // sensibilidad de Win+J en el centro
 
   // Aviso corto al lado del puntero, para no tener que mirar el chat.
   function flashHandHint(texto) {
@@ -2033,28 +1858,39 @@
     hint._t = setTimeout(() => hint.classList.remove('show'), 2200);
   }
 
-  function punteroDesdeDedo(p) {
-    if (!p) { punteroVivo = false; return; }
-    const wa = window.screen;
-    const cx = (p.x - (1 - ZONA_TABLETA) / 2) / ZONA_TABLETA;
-    const cy = (p.y - (1 - ZONA_TABLETA) / 2) / ZONA_TABLETA;
-    handStagePos.x = Math.max(0, Math.min(wa.availWidth, cx * wa.availWidth));
-    handStagePos.y = Math.max(0, Math.min(wa.availHeight, cy * wa.availHeight));
-    punteroVivo = true;
+  function punteroDesdeMano(p) {
+    if (!p) { hideHandPointer(); return; }
+    const position = window.JarvisGestures.pointerPosition(p, POINTER_TRAVEL);
+    handStagePos.x = position.x * (window.innerWidth - 1);
+    handStagePos.y = position.y * (window.innerHeight - 1);
     if (!handPointerActive) showHandPointer();
     moveHandPointer();
+    setHandTarget(targetAt(handStagePos.x, handStagePos.y));
   }
 
-  // Clic: doble pellizco con el dedo. Se lo pone el tracker.
+  function targetAt(x, y) {
+    const element = document.elementFromPoint(x, y);
+    const target = element?.closest('button, a[href], input, .fcard, [data-clickable], .webapp-card');
+    if (!target || target.matches(':disabled, [aria-disabled="true"]')) return null;
+    if (target.matches('.fcard') && !target._tapView) return null;
+    return target;
+  }
+
+  function setHandTarget(target) {
+    if (handTarget === target) return;
+    handTarget?.classList.remove('hand-target');
+    target?.classList.add('hand-target');
+    handTarget = target;
+  }
+
   function clickEnPunto(x, y) {
-    const el = document.elementFromPoint(x, y);
-    if (!el) return false;
-    const pulsable = el.closest('button, .card, [data-clickable], a, input, .webapp-card');
-    if (!pulsable) return false;
-    // Un clic de verdad: mismo efecto que si lo pulsara el ratón.
-    pulsable.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: x, clientY: y }));
-    pulsable.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: x, clientY: y }));
-    pulsable.click();
+    const target = targetAt(x, y);
+    if (!target) return false;
+    if (target.matches('.fcard')) target._tapView();
+    else {
+      if (target.matches('input:not([type="checkbox"]):not([type="radio"])')) target.focus();
+      target.click();
+    }
     return true;
   }
 
@@ -2084,25 +1920,17 @@
       gesturesBtn.textContent = '⏳';
       gesturesBtn.setAttribute('aria-pressed', 'true');
       document.body.classList.add('gestures-on');
-      await window.JarvisGestures.loadMediaPipe();
+      gestureStatus.textContent = 'Abriendo la cámara y preparando el seguimiento…';
+      gestureStatus.classList.remove('ok');
       const Tracker = window.JarvisGestures.HandTracker;
       tracker = new Tracker(camVideo, camOverlay, {
-        // Modo tableta: la yema del índice mueve el puntero por la pizarra.
         onPointer: (p, nManos) => {
-          punteroDesdeDedo(p);
+          punteroDesdeMano(p);
           handCursor.classList.toggle('tracking', !!p);
           handCursor.dataset.hands = String(nManos || 0);
         },
-        // Doble pellizco rápido = clic donde esté el puntero.
         onClick: (info) => {
-          if (info && typeof info.x === 'number') {
-            const wa = window.screen;
-            const cx = (info.x - (1 - ZONA_TABLETA) / 2) / ZONA_TABLETA * wa.availWidth;
-            const cy = (info.y - (1 - ZONA_TABLETA) / 2) / ZONA_TABLETA * wa.availHeight;
-            handStagePos.x = Math.max(0, Math.min(wa.availWidth, cx));
-            handStagePos.y = Math.max(0, Math.min(wa.availHeight, cy));
-            moveHandPointer();
-          }
+          punteroDesdeMano(info);
           const ok = clickEnPunto(handStagePos.x, handStagePos.y);
           handCursor.classList.add('clicking');
           setTimeout(() => handCursor.classList.remove('clicking'), 220);
@@ -2134,15 +1962,17 @@
           }
         },
         onStatus: (s) => {
-          handCursor.classList.toggle('pinching', s.mode !== 'idle');
+          gestureStatus.textContent = s.hint;
+          gestureStatus.classList.toggle('ok', s.guide === 'ready');
+          handCursor.classList.toggle('pinching', s.mode === 'spin' || s.mode === 'zoom');
           if (s.mode !== 'spin' && s.mode !== 'zoom') releaseHand();
         },
       });
-      handStagePos = { x: window.screen.availWidth / 2, y: window.screen.availHeight * 0.35 };
-      showHandPointer();
-      await tracker.start();
+      const activeTracker = tracker;
+      await activeTracker.start();
+      if (tracker !== activeTracker || !activeTracker.running) return;
       gesturesBtn.textContent = '👐';
-      gesturesBtn.title = 'Gestos activos (toca para desactivar)';
+      gesturesBtn.title = 'Mueve la mano abierta y cierra el puño para pulsar';
     } catch (err) {
       console.error('Gestos:', err);
       gesturesBtn.textContent = '👐';
@@ -2159,6 +1989,9 @@
   }
 
   gesturesBtn.addEventListener('click', toggleGestures);
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden && tracker) stopGestures();
+  });
 
   // ============================================================= //
   // Cerrar / abrir ventana principal / colapsar chat
@@ -2182,6 +2015,12 @@
   // (Panel siempre visible: sin atenuado por inactividad.)
 
   window.addEventListener('keydown', (e) => {
+    if (!reader.hidden && galleryPhotos.length > 1 && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')
+        && !e.target?.closest?.('input, textarea, [contenteditable="true"]')) {
+      e.preventDefault();
+      switchPhoto(e.key === 'ArrowLeft' ? -1 : 1);
+      return;
+    }
     if (e.key === 'Escape') {
       if (!reader.hidden) {
         closeReader();
@@ -2221,11 +2060,34 @@
     }
     return 'rgba(11, 16, 32, ' + alpha + ')';
   }
+  function tonoHue(hex) {
+    const m = /^#([0-9a-f]{6})$/i.exec(String(hex || ''));
+    if (!m) return null;
+    const n = parseInt(m[1], 16), r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+    const mx = Math.max(r, g, b) / 255, mn = Math.min(r, g, b) / 255;
+    if (mx === mn) return 0;
+    const d = mx - mn;
+    let h = mx === r / 255 ? ((g - b) / 255 / d) % 6 : mx === g / 255 ? (b - r) / 255 / d + 2 : (r - g) / 255 / d + 4;
+    return ((h * 60) + 360) % 360;
+  }
   async function jarvisTheme() {
     try {
-      const j = await (await fetch('http://127.0.0.1:8000/api/config')).json();
+      const j = await (await fetch('http://127.0.0.1:8000/api/config',
+        { headers: await cabecerasCerebro() })).json();
       const c = j.config; if (!c) return;
       const T = c.theme || {}, M = c.messages || {}, O = c.orb || {}, A = c.anims || {};
+      // Tinte (theme.orb1) y tamaño (orb.size): ver comentario gemelo en
+      // brain/webboard/app.js. No pisa animación ni parallax.
+      try {
+        const stg = document.getElementById('orbStage');
+        if (stg) {
+          const hb = tonoHue('#38e1ff'), ht = tonoHue(T.orb1);
+          stg.style.filter = (hb !== null && ht !== null && Math.abs(ht - hb) > 1)
+            ? 'hue-rotate(' + Math.round(ht - hb) + 'deg)' : '';
+          const sz = Math.max(0.5, Math.min(1.5, +(O.size || 1)));
+          stg.style.scale = sz === 1 ? '' : String(sz);
+        }
+      } catch (e) { /* decorativo */ }
       let st = document.getElementById('jarvis-theme');
       if (!st) { st = document.createElement('style'); st.id = 'jarvis-theme'; document.head.appendChild(st); }
       const inten = 1 + ((+A.intensity || 70) / 200);

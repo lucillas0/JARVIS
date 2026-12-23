@@ -8,7 +8,7 @@
 import { h, svg, clear } from "./dom.js";
 import { ICONS } from "./icons.js";
 import { renderMarkdown } from "./markdown.js";
-import { Bridge, onEvent } from "../core/bridge.js";
+import { Bridge, esAgente, onEvent, pideAgente } from "../core/bridge.js";
 import { activeModel, pickModel, providerDef, visibleProviders, withModel, } from "../core/providers.js";
 import { Sound } from "../core/sound.js";
 import { State } from "../core/state.js";
@@ -172,7 +172,14 @@ export function buildPrompt(onHeightChange) {
     const modelDot = h("i", { class: "model-dot" });
     const modelName = h("span", { class: "model-name" });
     const modelBtn = h("button", { class: "model-btn", title: "Modelos configurados en JARVIS", disabled: true }, modelDot, modelName);
-    const modelRow = h("div", { class: "model-row" }, modelBtn);
+    // Solo para los agentes: parar lo que hace o empezar de cero.
+    const agentBtn = h("button", { class: "model-btn", onclick: () => {
+            const foco = State.focusId;
+            void pideAgente(foco, ocupado() ? "/parar" : "/nueva")
+                .then(() => foco === State.focusId && refreshHistory(true))
+                .catch(avisa);
+        } });
+    const modelRow = h("div", { class: "model-row" }, agentBtn, modelBtn);
     const body = h("div", { class: "chat-body" });
     const picker = buildPicker(() => {
         body.classList.toggle("picking", picker.isOpen);
@@ -182,35 +189,49 @@ export function buildPrompt(onHeightChange) {
     body.append(chipRow, log, modelRow, bar);
     const el = h("div", { class: "view" }, h("div", { class: "card wash chat-card" }, body));
     el.querySelector(".card").style.setProperty("--wash", "rgba(99,102,241,0.5)");
-    let sending = false;
+    // Quién está contestando: uno ocupado no bloquea el chat de los demás.
+    const enviando = new Set();
+    const ocupado = () => enviando.has(State.focusId);
+    const avisa = (err) => {
+        State.noteMessage = String(err?.message ?? err);
+        State.view = "note";
+        Sound.play("error");
+        State.notify();
+    };
+    let focoMostrado = null;
+    let revision = 0;
     let renderedCount = -1;
     // A local model answers token by token: where its text so far is shown.
     let live = null;
-    let historyLoading = null;
     const refreshHistory = (force = false) => {
-        if (historyLoading) return historyLoading;
         if (!force && State.chatHistory.length) return Promise.resolve(State.chatHistory);
-        historyLoading = Promise.resolve(globalThis.jarvisNotchAPI?.getConversation?.(100))
+        const foco = State.focusId;
+        const mia = ++revision;
+        return Bridge.conversacion(foco)
             .then((rows) => {
+                if (mia !== revision || foco !== State.focusId) return State.chatHistory;
                 if (!Array.isArray(rows)) throw new Error("El historial de JARVIS no está disponible.");
                 State.chatHistory = rows.map((row, index) => ({ id: row.id || `history-${index}`, role: row.role, content: row.content }))
                     .filter((row) => (row.role === "user" || row.role === "assistant") && row.content);
                 renderedCount = -1;
                 State.notify();
+                onHeightChange();
                 return State.chatHistory;
-            })
-            .finally(() => { historyLoading = null; });
-        return historyLoading;
+            });
     };
     function drawModelButton() {
+        const agente = esAgente(State.focusId) ? State.focusTask : null;
         const p = providerDef(State.settings.chatProvider);
-        modelDot.style.background = p.accent;
-        modelName.textContent = activeModel(State.settings) || t(STRINGS.noModel);
+        modelDot.style.background = agente?.color ?? p.accent;
+        modelName.textContent = agente?.name ?? (activeModel(State.settings) || t(STRINGS.noModel));
         modelBtn.classList.toggle("open", picker.isOpen);
-        modelBtn.disabled = sending;
+        modelBtn.disabled = Boolean(agente) || ocupado();
+        agentBtn.hidden = !agente || (!ocupado() && State.chatHistory.length === 0);
+        agentBtn.style.display = agentBtn.hidden ? "none" : "";
+        agentBtn.textContent = ocupado() ? "Parar" : "Nueva conversación";
     }
     modelBtn.addEventListener("click", () => {
-        if (sending)
+        if (ocupado())
             return;
         if (picker.isOpen)
             picker.close();
@@ -218,7 +239,7 @@ export function buildPrompt(onHeightChange) {
             picker.open();
     });
     void onEvent("chat-delta", (text) => {
-        if (!sending || !text)
+        if (!ocupado() || !text)
             return; // nothing visible yet: the dots stay
         if (!live) {
             live = h("div", { class: "reply" });
@@ -230,17 +251,22 @@ export function buildPrompt(onHeightChange) {
     });
     async function submit() {
         const query = input.value.trim();
-        if (!query || sending)
+        if (!query || ocupado())
             return;
         if (picker.isOpen)
             picker.close();
         input.value = "";
-        sending = true;
+        const destino = State.focusId;
+        const agente = esAgente(destino);
+        enviando.add(destino);
         drawModelButton();
         Sound.play("send");
         const requestId = `notch-${Date.now()}-${nextId++}`;
         State.chatHistory.push({ id: requestId, role: "user", content: query });
-        State.stateOverride = "thinking";
+        if (agente)
+            State.updateTask(destino, "thinking");
+        else
+            State.stateOverride = "thinking";
         State.notify();
         onHeightChange();
         const file = State.droppedFile;
@@ -248,24 +274,37 @@ export function buildPrompt(onHeightChange) {
             : State.chatHistory.length === 1 && file ? { kind: "file", name: file.name, path: file.path } : null;
         try {
             let resolvedContext = context;
-            if (context?.kind === "file" && !context.content) {
+            if (context?.kind === "file" && !context.content && !agente) {
                 resolvedContext = await Bridge.ingestFile(context.path);
             }
-            await Bridge.chatSend(query, resolvedContext);
-            await refreshHistory(true);
-            State.stateOverride = null;
+            await Bridge.chatSend(query, resolvedContext, destino);
+            // El archivo ya está en la conversación del agente: no se repite.
+            if (agente && State.promptContext === context)
+                State.droppedFile = State.promptContext = null;
+            if (State.focusId === destino)
+                await refreshHistory(true);
+            else
+                State.setPillBadge(destino, "finished");
+            if (agente)
+                State.updateTask(destino, "idle");
+            else
+                State.stateOverride = null;
             Sound.play("finish");
         }
         catch (err) {
-            State.stateOverride = null;
+            if (agente)
+                State.updateTask(destino, "idle");
+            else
+                State.stateOverride = null;
             State.chatHistory = State.chatHistory.filter((entry) => entry.id !== requestId);
             renderedCount = -1;
-            State.noteMessage = String(err).replace(/^Error:\s*/, "");
-            State.view = "note";
-            Sound.play("error");
+            if (State.focusId === destino)
+                avisa(err);
+            else
+                State.setPillBadge(destino, "error");
         }
         finally {
-            sending = false;
+            enviando.delete(destino);
             live = null;
             renderedCount = -1; // the finished answer replaces the streamed one
             drawModelButton();
@@ -290,6 +329,17 @@ export function buildPrompt(onHeightChange) {
     return {
         el,
         sync() {
+            // Otra mascota, otra conversación.
+            if (State.focusId !== focoMostrado) {
+                const primera = focoMostrado === null && !esAgente(State.focusId);
+                focoMostrado = State.focusId;
+                live = null;
+                renderedCount = -1;
+                if (!primera) {
+                    State.chatHistory = [];
+                    void refreshHistory(true).catch(avisa);
+                }
+            }
             const file = State.droppedFile;
             const wantChip = file?.name ?? "";
             if (chipRow.dataset.label !== wantChip) {
@@ -298,7 +348,7 @@ export function buildPrompt(onHeightChange) {
                 if (wantChip)
                     chipRow.append(contextChip(wantChip));
             }
-            const thinking = State.stateOverride === "thinking";
+            const thinking = ocupado();
             const count = State.chatHistory.length + (thinking ? 0.5 : 0);
             if (count !== renderedCount && !live) {
                 renderedCount = count;
@@ -313,8 +363,9 @@ export function buildPrompt(onHeightChange) {
             if (State.view !== "prompt" && picker.isOpen)
                 picker.close();
             drawModelButton();
-            input.placeholder = t(State.chatHistory.length === 0 ? STRINGS.placeholderFirst : STRINGS.placeholderNext);
-            input.disabled = sending;
+            input.placeholder = esAgente(State.focusId) ? `Habla con ${State.focusTask?.name}…`
+                : t(State.chatHistory.length === 0 ? STRINGS.placeholderFirst : STRINGS.placeholderNext);
+            input.disabled = ocupado();
         },
         focus() {
             input.focus();

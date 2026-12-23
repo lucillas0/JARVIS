@@ -4,9 +4,8 @@ Usa spotipy con flujo de dispositivo (device flow): una vez autorizado, JARVIS
 puede controlar reproducción y editar playlists de la cuenta personal.
 Requiere SPOTIFY_CLIENT_ID y SPOTIFY_CLIENT_SECRET en .env.
 """
+
 import logging
-import os
-import time
 from pathlib import Path
 
 from config import Config
@@ -21,15 +20,18 @@ def _auth_flow():
     try:
         import spotipy
         from spotipy.oauth2 import SpotifyOAuth
+
         scope = "user-read-playback-state user-modify-playback-state playlist-modify-public playlist-modify-private playlist-read-private"
-        return spotipy.Spotify(auth_manager=SpotifyOAuth(
-            client_id=Config.SPOTIFY_CLIENT_ID,
-            client_secret=Config.SPOTIFY_CLIENT_SECRET,
-            redirect_uri="http://localhost:8888/callback",
-            scope=scope,
-            cache_path=_token_path,
-            open_browser=True,
-        ))
+        return spotipy.Spotify(
+            auth_manager=SpotifyOAuth(
+                client_id=Config.SPOTIFY_CLIENT_ID,
+                client_secret=Config.SPOTIFY_CLIENT_SECRET,
+                redirect_uri="http://localhost:8888/callback",
+                scope=scope,
+                cache_path=_token_path,
+                open_browser=True,
+            )
+        )
     except Exception as e:
         log.warning("Spotify auth falló: %s", e)
         return None
@@ -83,9 +85,15 @@ def search_tracks(query: str, limit: int = 5) -> list[dict]:
     if not sp:
         raise RuntimeError("Spotify no configurado.")
     res = sp.search(q=query, type="track", limit=limit)
-    return [{"name": t["name"], "artist": ", ".join(a["name"] for a in t["artists"]),
-             "uri": t["uri"], "duration_ms": t.get("duration_ms")}
-            for t in res.get("tracks", {}).get("items", [])]
+    return [
+        {
+            "name": t["name"],
+            "artist": ", ".join(a["name"] for a in t["artists"]),
+            "uri": t["uri"],
+            "duration_ms": t.get("duration_ms"),
+        }
+        for t in res.get("tracks", {}).get("items", [])
+    ]
 
 
 def create_playlist(name: str, description: str = "") -> dict:

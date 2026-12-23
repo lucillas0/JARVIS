@@ -1,7 +1,7 @@
-# -*- coding: utf-8 -*-
 """Árbol de archivos del PC: índice de nombres->rutas, incremental.
 Raíces por defecto: perfil del usuario + E:. Se amplía con 'indexa X'.
 Un hilo lo reescanea cada 30 min. Búsqueda difusa por subcadena."""
+
 import json
 import logging
 import os
@@ -10,28 +10,41 @@ import time
 
 log = logging.getLogger("memory.filetree")
 
-_SKIP_DIRS = {"windows", "program files", "program files (x86)", "programdata",
-              "$recycle.bin", "system volume information", "appdata\\local\\packages",
-              "node_modules", ".git", "__pycache__", "inthax"}
+_SKIP_DIRS = {
+    "windows",
+    "program files",
+    "program files (x86)",
+    "programdata",
+    "$recycle.bin",
+    "system volume information",
+    "appdata\\local\\packages",
+    "node_modules",
+    ".git",
+    "__pycache__",
+    "inthax",
+}
 _MAX_ENTRIES = 60000
 _loop_started = False
 
 
 def _manifest_path() -> str:
     from config import DATA_DIR
+
     return os.path.join(str(DATA_DIR), "filetree.json")
 
 
 def _load() -> dict:
     try:
-        with open(_manifest_path(), "r", encoding="utf-8") as f:
+        with open(_manifest_path(), encoding="utf-8") as f:
             d = json.load(f)
             if isinstance(d, dict):
                 d.setdefault("roots", [])
                 d.setdefault("entries", {})
                 return d
-    except Exception:
-        pass
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "memory/filetree.py.modulo")
     return {"roots": [], "entries": {}}
 
 
@@ -47,9 +60,13 @@ def _save(d: dict) -> None:
 
 def default_roots() -> list:
     home = os.path.expanduser("~")
-    cands = [os.path.join(home, "Desktop"), os.path.join(home, "Documents"),
-             os.path.join(home, "Downloads"), "E:\\",
-             r"C:\Windows\System32\drivers\etc"]
+    cands = [
+        os.path.join(home, "Desktop"),
+        os.path.join(home, "Documents"),
+        os.path.join(home, "Downloads"),
+        "E:\\",
+        r"C:\Windows\System32\drivers\etc",
+    ]
     return [p for p in cands if os.path.isdir(p)]
 
 
@@ -97,8 +114,11 @@ def _walk(roots: list) -> dict:
             if _skip(dirpath):
                 dirnames[:] = []
                 continue
-            dirnames[:] = [d for d in dirnames
-                           if not d.startswith(".") and d.lower() not in _SKIP_DIRS]
+            dirnames[:] = [
+                d
+                for d in dirnames
+                if not d.startswith(".") and d.lower() not in _SKIP_DIRS
+            ]
             for fn in files:
                 if count[0] >= _MAX_ENTRIES:
                     return entries
@@ -150,11 +170,16 @@ def search(query: str, limit: int = 8) -> list:
     return out
 
 
-def find_fast(query: str, limit: int = 6, budget_sec: float = 8.0) -> list:
+def find_fast(query: str, limit: int = 6, budget_sec: float = 4.0) -> list:
     """Busca en disco ahora mismo, sin esperar al índice.
 
     Primero el índice (instantáneo) y, si no acierta, recorre las carpetas
     personales con presupuesto de tiempo para responder enseguida.
+
+    El presupuesto bajó de 8 a 4 segundos. Ocho segundos de silencio después de
+    "busca el fichero X" es una eternidad para quien está delante, y el índice
+    ya se ha consultado antes de llegar aquí: si en 4 segundos no aparece, no
+    va a aparecer.
     """
     hits = search(query, limit=limit)
     if hits:
@@ -169,10 +194,26 @@ def find_fast(query: str, limit: int = 6, budget_sec: float = 8.0) -> list:
     low_q = q.lower()
     low_b = base.lower()
     has_ext = "." in base
-    roots = [os.path.expanduser("~") + "\\Desktop",
-             os.path.expanduser("~") + "\\Documents",
-             os.path.expanduser("~") + "\\Downloads",
-             os.path.expanduser("~") + "\\OneDrive"]
+    # OJO: estas rutas estaban escritas con una barra invertida pegada al
+    # final del nombre. En Linux eso da "/root\Desktop", una sola palabra con
+    # una barra dentro que no existe: `isdir` say No, la carpeta se descartaba
+    # y "busca el fichero que tengo en el escritorio" dentro de Docker no
+    # encontraba NADA, sin decir nada. Ahora se arman con `os.path.join`, que
+    # pone el separador que toca, y se añaden las de Linux.
+    home = os.path.expanduser("~")
+    roots = [
+        os.path.join(home, d) for d in ("Desktop", "Documents", "Downloads", "OneDrive")
+    ]
+    if os.name != "nt":
+        # En Linux las carpetas personales suelen venir por XDG, no con
+        # nombre en inglés dentro de /root.
+        for var in ("XDG_DESKTOP_DIR", "XDG_DOCUMENTS_DIR", "XDG_DOWNLOAD_DIR"):
+            valor = os.environ.get(var, "")
+            if valor:
+                roots.append(valor)
+        roots += [
+            os.path.join(home, d) for d in ("Escritorio", "Documentos", "Descargas")
+        ]
     for d in list(get_roots()):
         if os.path.isdir(d) and d not in roots:
             roots.append(d)
@@ -182,15 +223,30 @@ def find_fast(query: str, limit: int = 6, budget_sec: float = 8.0) -> list:
         if not os.path.isdir(root) or time.time() - t0 > budget_sec:
             continue
         for dp, dn, fns in os.walk(root):
-            dn[:] = [d for d in dn
-                      if d not in ("node_modules", "venv", ".git", "__pycache__",
-                                   "AppData", "$Recycle.Bin", "System Volume Information")]
+            dn[:] = [
+                d
+                for d in dn
+                if d
+                not in (
+                    "node_modules",
+                    "venv",
+                    ".git",
+                    "__pycache__",
+                    "AppData",
+                    "$Recycle.Bin",
+                    "System Volume Information",
+                )
+            ]
             if time.time() - t0 > budget_sec:
                 break
             for fn in fns:
                 lfn = fn.lower()
-                if lfn == low_b or (has_ext and lfn.startswith(low_b)) \
-                        or lfn == low_q or low_q in lfn:
+                if (
+                    lfn == low_b
+                    or (has_ext and lfn.startswith(low_b))
+                    or lfn == low_q
+                    or low_q in lfn
+                ):
                     p = os.path.join(dp, fn)
                     if p not in out:
                         out.append(p)
@@ -201,8 +257,11 @@ def find_fast(query: str, limit: int = 6, budget_sec: float = 8.0) -> list:
 
 def stats() -> dict:
     d = _load()
-    return {"roots": d.get("roots", []), "files": len(d.get("entries", {})),
-            "scanned_at": d.get("scanned_at", 0)}
+    return {
+        "roots": d.get("roots", []),
+        "files": len(d.get("entries", {})),
+        "scanned_at": d.get("scanned_at", 0),
+    }
 
 
 def reindex_background() -> bool:

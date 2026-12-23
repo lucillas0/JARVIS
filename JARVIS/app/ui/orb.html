@@ -23,12 +23,14 @@
 
   <!--
     Un clic en el orbe devuelve a la ventana principal. Con la cámara se puede
-    hacer lo mismo con la mano: doble pellizco rápido.
+    hacer lo mismo con la mano: señalar y cerrar el puño.
   -->
   <div id="handLayer" class="hand-layer">
-    <video id="camVideo" muted playsinline class="camera-video"></video>
-    <canvas id="camOverlay" width="320" height="240" class="camera-overlay"></canvas>
-    <div id="cameraStatus" class="camera-status">Gestos apagados</div>
+    <div class="camera-frame">
+      <video id="camVideo" muted playsinline class="camera-video"></video>
+      <canvas id="camOverlay" width="320" height="240" class="camera-overlay"></canvas>
+    </div>
+    <div id="cameraStatus" class="camera-status" role="status">Gestos apagados.</div>
     <div id="handCursor" class="hud-hand-cursor" hidden></div>
     <button id="gesturesBtn" class="orb-gestures-btn" type="button" aria-pressed="false">
       👐 GESTOS

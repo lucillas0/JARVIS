@@ -1,3 +1,15 @@
+
+// --- Enlace con el cerebro -------------------------------------------------
+// El token lo inyecta el servidor al servir la pagina (ver _inyecta_token en
+// brain/main.py): window.JARVIS_TOKEN_URL = "?token=...". Sin el no hay WS.
+// Y la URL sale de location, no de 127.0.0.1: en un NAS se entra por la IP y
+// el 127.0.0.1 del navegador es el del PC del usuario, no el del servidor.
+function _jarvisWsUrl() {
+  const esquema = location.protocol === 'https:' ? 'wss://' : 'ws://';
+  const token = (typeof window !== 'undefined' && window.JARVIS_TOKEN_URL) || '';
+  return esquema + location.host + '/ws' + token;
+}
+
 /* Puente de la pizarra cuando se sirve en el navegador (modo LITE, servidor
  * o Docker). En el escritorio lo pone el preload de Electron como
  * `window.overlayAPI`; aquí se implementa la misma interfaz contra HTTP y el
@@ -14,12 +26,27 @@
 
   const memory = {};
 
+  // El token lo inyecta el servidor al servir la pagina (ver _inyecta_token en
+// brain/main.py). /api/board/* abre ficheros y una terminal, asi que sin token
+// no se sirven: es lo que evita que cualquiera de la LAN abra una shell en el
+// equipo del servidor. Mismo criterio que el puente de Electron
+// (app/ui/overlay/browser-bridge.js): cabecera y, por si acaso, tambien en la
+// query.
+function conToken(url) {
+    const t = (typeof window !== 'undefined' && window.JARVIS_TOKEN) || '';
+    if (!t || !url || url.indexOf('token=') >= 0) return url;
+    return url + (url.indexOf('?') >= 0 ? '&' : '?') + 'token=' + encodeURIComponent(t);
+  }
+
   async function get(url, body) {
-    const r = await fetch(url, body ? {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(body),
-    } : undefined);
+    const cabeceras = {};
+    if (body) cabeceras['Content-Type'] = 'application/json';
+    const t = (typeof window !== 'undefined' && window.JARVIS_TOKEN) || '';
+    if (t) cabeceras['X-Jarvis-Token'] = t;
+    const destino = conToken(url);
+    const r = await fetch(destino, body
+      ? { method: 'POST', headers: cabeceras, body: JSON.stringify(body) }
+      : { headers: cabeceras });
     if (!r.ok) throw new Error('HTTP ' + r.status);
     return r.json();
   }
@@ -49,13 +76,43 @@
   }
   cargarWebapps();
 
-  window.overlayAPI = {
-    // Datos de la pizarra: el brain devuelve la misma forma que el IPC.
+  // Abre un fichero en el navegador. inline lo pone el servidor segun la
+  // extension: imagenes, PDF, texto, audio y video se ven; el resto se baja.
+function verEnElNavegador(ruta) {
+  const url = window.overlayAPI.urlFichero(ruta);
+  window.open(url, '_blank', 'noopener');
+}
+
+window.overlayAPI = {
     getApps: () => get('/api/board/apps').then((d) => d.apps || []).catch(() => []),
     getRecent: () => get('/api/board/recent').then((d) => d.files || []).catch(() => []),
     listDir: (dir) => get('/api/board/dir' +
       (dir ? '?path=' + encodeURIComponent(dir) : '')).catch(() => null),
-    open: (item) => get('/api/board/open', item || {}).catch(() => ({ ok: false })),
+    // Abrir un fichero. En un NAS no hay escritorio, así que no hay nada que
+    // lanzar: el brain responde sin_escritorio y entonces lo que se hace es
+    // mandarlo al navegador con /api/board/fichero. En Windows el brain sí
+    // que abre con os.startfile y esto ni se usa.
+    open: (item) => get('/api/board/open', item || {})
+      .then((r) => {
+        if (r && r.sin_escritorio && r.descargar) {
+          verEnElNavegador(r.descargar);
+          return { ok: true, abierto_en: 'navegador' };
+        }
+        return r || { ok: false };
+      })
+      .catch(() => ({ ok: false })),
+
+    // URL con el token puesto, para abrirla en una pestaña. El token va en la
+    // query porque el navegador no manda cabeceras en un <a> ni en un
+    // window.open, y sin el el endpoint devuelve 401.
+    //
+    // OJO con el separador: window.JARVIS_TOKEN_URL ya empieza por "?token=",
+    // y pegarlo tal cual detrás de "?path=..." deja dos interrogantes. El token
+    // se acababa dentro del valor del path y la descarga devolvia 401 siempre.
+    urlFichero: (path) => {
+      const token = (window.JARVIS_TOKEN_URL || '').replace(/^\?/, '&');
+      return '/api/board/fichero?path=' + encodeURIComponent(path) + token;
+    },
 
     // Gestor de instaladas y terminal. En LITE no hay ventana de escritorio,
     // así que esto es lo que permite abrir CUALQUIER programa del equipo
@@ -112,7 +169,7 @@
   function conectar() {
     let ws;
     try {
-      ws = new WebSocket('ws://' + location.host + '/ws');
+      ws = new WebSocket(_jarvisWsUrl());
     } catch (e) {
       setTimeout(conectar, 3000);
       return;

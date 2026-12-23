@@ -1,7 +1,7 @@
-# -*- coding: utf-8 -*-
 """Traducción instantánea: Helsinki-NLP offline (ES<->EN, ~0.3s) con
 fallback online (Google gratis) y último recurso LLM. Modelos lazy (solo
 al primer uso)."""
+
 import logging
 import re
 
@@ -16,6 +16,7 @@ def _pair_models(src: str, dst: str):
     if key in _MODELS:
         return _MODELS[key]
     from transformers import MarianMTModel, MarianTokenizer
+
     pair = f"Helsinki-NLP/opus-mt-{src}-{dst}"
     tok = MarianTokenizer.from_pretrained(pair)
     mod = MarianMTModel.from_pretrained(pair)
@@ -38,14 +39,20 @@ def offline_translate(text: str, src: str, dst: str) -> str:
     if src not in _LANGS or dst not in _LANGS:
         raise ValueError(f"offline solo es/en (pedido {src}->{dst})")
     import torch
+
     tok, mod = _pair_models(src, dst)
     parts = [p for p in re.split(r"(?<=[.!?])\s+", t) if p.strip()] or [t]
     out = []
     with torch.no_grad():
         for i in range(0, len(parts), 8):
-            batch = parts[i:i + 8]
-            b = tok(batch, return_tensors="pt", padding=True, truncation=True,
-                    max_length=256)
+            batch = parts[i : i + 8]
+            b = tok(
+                batch,
+                return_tensors="pt",
+                padding=True,
+                truncation=True,
+                max_length=256,
+            )
             g = mod.generate(**b, max_length=256)
             out.extend(tok.batch_decode(g, skip_special_tokens=True))
     return " ".join(out).strip()
@@ -56,14 +63,17 @@ def online_translate(text: str, src: str, dst: str) -> str:
     import json as _js
     import urllib.parse
     import urllib.request
+
     t = (text or "").strip()
     if not t:
         return ""
-    q = urllib.parse.urlencode({"client": "gtx", "sl": src or "auto",
-                                "tl": dst or "en", "dt": "t", "q": t})
+    q = urllib.parse.urlencode(
+        {"client": "gtx", "sl": src or "auto", "tl": dst or "en", "dt": "t", "q": t}
+    )
     req = urllib.request.Request(
         "https://translate.googleapis.com/translate_a/single?" + q,
-        headers={"User-Agent": "Mozilla/5.0"})
+        headers={"User-Agent": "Mozilla/5.0"},
+    )
     with urllib.request.urlopen(req, timeout=20) as r:
         data = _js.loads(r.read().decode("utf-8", errors="ignore"))
     try:
@@ -90,16 +100,19 @@ def translate_text(text: str, src: str = "es", dst: str = "en") -> dict:
 
 
 def translate_handler(params: dict) -> dict:
-    return translate_text(params.get("text", ""),
-                          params.get("src", "es"), params.get("dst", "en"))
+    return translate_text(
+        params.get("text", ""), params.get("src", "es"), params.get("dst", "en")
+    )
 
 
 TRANSLATE_TOOLS = [
-    {"name": "translate",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"text": "str", "src": "str (es|en|auto)", "dst": "str"},
-     "description": "Traduce texto al instante (offline ES-EN, online resto).",
-     "label": "Traduciendo",
-     "handler": translate_handler},
+    {
+        "name": "translate",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"text": "str", "src": "str (es|en|auto)", "dst": "str"},
+        "description": "Traduce texto al instante (offline ES-EN, online resto).",
+        "label": "Traduciendo",
+        "handler": translate_handler,
+    },
 ]

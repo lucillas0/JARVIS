@@ -5,6 +5,7 @@ con su contenido (colección Qdrant separada `jarvis_docs`).
 - Indexado incremental en hilo de fondo; búsqueda local rápida por mensaje.
 - Si los apuntes no cubren la pregunta, el modelo usa la web (ya tiene tool).
 """
+
 import hashlib
 import json
 import logging
@@ -12,12 +13,28 @@ import os
 import threading
 import time
 
-from config import Config, DATA_DIR
+from config import DATA_DIR
+from errores import silenciado
 
 log = logging.getLogger("library")
 
-_COLLECTION = "jarvis_docs"
-_DIM = 384
+# Nombre y ancho historicos (modo lexico). Con embeddings de verdad se usa
+# una coleccion por motor y dimension: un vector de 384 y otro de 768 no se
+# pueden mezclar en la misma coleccion sin romper la busqueda.
+_COLECCION_HISTORICA = "jarvis_docs"
+_DIM_HISTORICA = 384
+
+
+def _docs_espacio() -> tuple[str, int]:
+    """Coleccion y ancho de vector de los apuntes, segun el motor activo."""
+    try:
+        from memory.semantic import semantic_memory
+
+        return semantic_memory.espacio(_COLECCION_HISTORICA)
+    except Exception:
+        return _COLECCION_HISTORICA, _DIM_HISTORICA
+
+
 _CHUNK = 1000
 _OVERLAP = 120
 _MAX_FILES = 500
@@ -31,7 +48,7 @@ _indexing = {"running": False, "done": 0, "total": 0}
 
 def _load_manifest() -> dict:
     try:
-        with open(_manifest_path, "r", encoding="utf-8") as f:
+        with open(_manifest_path, encoding="utf-8") as f:
             d = json.load(f)
             if isinstance(d, dict):
                 d.setdefault("roots", [])
@@ -40,7 +57,6 @@ def _load_manifest() -> dict:
                 return d
     except Exception as e:
         log.debug("manifest corrupto, defaults: %s", e)
-        pass
     return {"roots": [], "nc_roots": [""], "files": {}}
 
 
@@ -75,43 +91,333 @@ def set_roots(roots: list[str]) -> list[str]:
 def stats() -> dict:
     m = _load_manifest()
     files = m.get("files", {})
-    return {"roots": m.get("roots", []),
-            "files": len(files),
-            "chunks": sum(int(v.get("chunks", 0)) for v in files.values()
-                          if isinstance(v, dict))}
+    return {
+        "roots": m.get("roots", []),
+        "files": len(files),
+        "chunks": sum(
+            int(v.get("chunks", 0)) for v in files.values() if isinstance(v, dict)
+        ),
+        "categorias": categorias_stats(),
+        "indexador": estado_indexador(),
+    }
+
+
+# --------------------------------------------------------------------------- #
+# Categorías (FASE 6).
+# El índice vectorial sigue siendo el de siempre; esto es lo que responde a
+# "¿qué hay de Docker?" o "muéstrame la documentación de este proyecto".
+#
+# La categoría se deduce de la RUTA del documento con reglas explícitas, no
+# con un modelo: es determinista, se puede explicar y no depende de que haya
+# un LLM. Y es revisable: `reasignar_categoria()` la cambia a mano y esa
+# gana, porque lo que dijo una persona manda sobre lo que deduce una regla.
+# --------------------------------------------------------------------------- #
+CATEGORIAS = (
+    "arquitectura",
+    "configuracion",
+    "docker",
+    "red",
+    "servicios",
+    "convenciones",
+    "troubleshooting",
+    "seguridad",
+    "infraestructura",
+    "proyecto",
+    "documentacion",
+    "otras",
+)
+
+# (categoria, palabras que la identifican en la ruta o el nombre).
+_REGLAS = (
+    ("docker", ("docker", "compose", "dockerfile", "container")),
+    (
+        "infraestructura",
+        ("infra", "kubernetes", "k8s", "terraform", "ansible", "nginx", "systemd"),
+    ),
+    (
+        "red",
+        ("red", "network", "firewall", "dns", "vpn", "proxy", "puerto", "networking"),
+    ),
+    (
+        "seguridad",
+        (
+            "seguridad",
+            "security",
+            "auth",
+            "permiso",
+            "permission",
+            "firewall",
+            "secret",
+            "cve",
+        ),
+    ),
+    (
+        "troubleshooting",
+        (
+            "troubleshoot",
+            "diagnostico",
+            "diagnostic",
+            "error",
+            "fallo",
+            "problema",
+            "faq",
+            "solucion",
+        ),
+    ),
+    ("configuracion", ("config", "settings", ".env", "variables", "ajustes")),
+    (
+        "arquitectura",
+        (
+            "arquitectura",
+            "architecture",
+            "design",
+            "diseño",
+            "diagrama",
+            "modelo",
+            "schema",
+        ),
+    ),
+    ("servicios", ("servicio", "service", "api", "endpoint", "servidor")),
+    (
+        "convenciones",
+        (
+            "convencion",
+            "convencion",
+            "estilo",
+            "style",
+            "guide",
+            "guia",
+            "normas",
+            "linter",
+            "reglas",
+        ),
+    ),
+    ("documentacion", ("readme", "doc", "manual", "guia", "guía", "wiki", "changelog")),
+)
+
+# Extensiones que delatan documentación.
+_ES_DOC = (".md", ".rst", ".txt", ".adoc", ".pdf", ".docx")
+
+
+def deducir_categoria(ruta: str) -> str:
+    """Categoría deducida de la ruta. Determinista y explicable."""
+    r = (ruta or "").replace("\\", "/").lower()
+    nombre = r.rsplit("/", 1)[-1]
+    for categoria, claves in _REGLAS:
+        for clave in claves:
+            if clave in nombre:
+                return categoria
+    for categoria, claves in _REGLAS:
+        for clave in claves:
+            if clave in r:
+                return categoria
+    # Un .md suelto dentro de una carpeta de proyecto es de ese proyecto.
+    if nombre.endswith(_ES_DOC):
+        partes = [p for p in r.split("/") if p]
+        if len(partes) > 1:
+            return "proyecto"
+    if r.endswith(_ES_DOC):
+        return "documentacion"
+    return "proyecto"
+
+
+def registrar_documento(
+    ruta: str,
+    categoria: str = "",
+    proyecto: str = "",
+    estado: str = "ok",
+    detalle: str = "",
+) -> dict:
+    """Anota un documento: su categoría, de qué proyecto es y si se pudo leer.
+
+    Se llama al indexar. Si el documento no se pudo leer, se guarda con
+    estado='ilegible' y su motivo: es preferible que se vea que hay algo que
+    no entró en el índice a que falte sin explicación.
+    """
+    if not ruta:
+        return {"ok": False, "error": "Falta la ruta."}
+    cat = categoria or deducir_categoria(ruta)
+    if cat not in CATEGORIAS:
+        cat = "otras"
+    try:
+        from memory import sqlite_store as db
+
+        with db.get_conn() as c:
+            c.execute(
+                "INSERT OR REPLACE INTO knowledge_docs "
+                "(ruta, categoria, proyecto, mtime, estado, detalle, indexado) "
+                "VALUES (?,?,?,?,?,?,?)",
+                (ruta, cat, proyecto, time.time(), estado, detalle[:300], time.time()),
+            )
+            c.commit()
+        return {"ok": True, "ruta": ruta, "categoria": cat}
+    except Exception as exc:
+        log.debug("no pude registrar el documento %s: %s", ruta, exc)
+        return {"ok": False, "error": str(exc)[:120]}
+
+
+def listar_documentos(
+    categoria: str = "", proyecto: str = "", estado: str = "", limite: int = 100
+) -> list[dict]:
+    cond, vals = [], []
+    if categoria:
+        cond.append("categoria = ?")
+        vals.append(categoria)
+    if proyecto:
+        cond.append("proyecto = ?")
+        vals.append(proyecto)
+    if estado:
+        cond.append("estado = ?")
+        vals.append(estado)
+    donde = ("WHERE " + " AND ".join(cond)) if cond else ""
+    vals.append(max(1, min(1000, int(limite))))
+    try:
+        from memory import sqlite_store as db
+
+        with db.get_conn() as c:
+            filas = c.execute(
+                f"SELECT * FROM knowledge_docs {donde} ORDER BY ruta LIMIT ?",
+                tuple(vals),
+            ).fetchall()
+        return [dict(f) for f in filas]
+    except Exception as exc:
+        log.debug("listar documentos: %s", exc)
+        return []
+
+
+def reasignar_categoria(ruta: str, categoria: str, proyecto: str = "") -> dict:
+    """Cambia la categoría a mano. Lo decided una personas gana a la regla."""
+    if categoria not in CATEGORIAS:
+        return {
+            "ok": False,
+            "error": f"Categoría no válida. Usa: {', '.join(CATEGORIAS)}",
+        }
+    try:
+        from memory import sqlite_store as db
+
+        with db.get_conn() as c:
+            c.execute(
+                "UPDATE knowledge_docs SET categoria=?, proyecto=COALESCE(?,proyecto) "
+                "WHERE ruta=?",
+                (categoria, proyecto or None, ruta),
+            )
+            c.commit()
+        return {"ok": True, "ruta": ruta, "categoria": categoria}
+    except Exception as exc:
+        return {"ok": False, "error": str(exc)[:120]}
+
+
+def buscar_por_categoria(categoria: str, limite: int = 5) -> list[dict]:
+    """Documentos de una categoría. Si hay índice vectorial, con su texto."""
+    docs = listar_documentos(categoria=categoria, limite=limite * 3)
+    salida = []
+    for d in docs:
+        item = {
+            "name": d["ruta"].rsplit("/", 1)[-1],
+            "path": d["ruta"],
+            "categoria": d["categoria"],
+            "proyecto": d["proyecto"],
+            "text": "",
+            "score": 0.0,
+            "origen": "indice_documentos",
+        }
+        if d.get("detalle"):
+            item["text"] = d["detalle"]
+        salida.append(item)
+        if len(salida) >= limite:
+            break
+    return salida
+
+
+def categorias_stats() -> dict:
+    """Cuántos documentos hay por categoría (y cuáles están ilegibles)."""
+    salida = {c: 0 for c in CATEGORIAS}
+    ilegibles = 0
+    for d in listar_documentos(limite=5000):
+        salida[d["categoria"]] = salida.get(d["categoria"], 0) + 1
+        if d["estado"] != "ok":
+            ilegibles += 1
+    return {"por_categoria": salida, "ilegibles": ilegibles}
+
+
+def estado_indexador() -> dict:
+    """Lo que está indexando ahora mismo, para verlo en el centro de mando."""
+    return {
+        "corriendo": bool(_indexing.get("running")),
+        "hechos": int(_indexing.get("done") or 0),
+        "total": int(_indexing.get("total") or 0),
+    }
+
+
+def limpiar_categorias() -> int:
+    """Olvida las categorías de documentos que ya no están en el manifiesto."""
+    m = _load_manifest()
+    archivos = set((m.get("files") or {}).keys())
+    try:
+        from memory import sqlite_store as db
+
+        with db.get_conn() as c:
+            filas = c.execute("SELECT ruta FROM knowledge_docs").fetchall()
+            borrados = 0
+            for (ruta,) in filas:
+                if ruta not in archivos:
+                    c.execute("DELETE FROM knowledge_docs WHERE ruta=?", (ruta,))
+                    borrados += 1
+            c.commit()
+        return borrados
+    except Exception as exc:
+        log.debug("limpiar categorías: %s", exc)
+        return 0
 
 
 def _embed(text: str) -> list[float]:
     from memory.semantic import semantic_memory
+
     return semantic_memory._embed(text)
 
 
+def _preparar(client):
+    """Devuelve el nombre ACTUAL de la coleccion, creandola si hace falta.
+
+    Se llama antes de cada upsert y no solo al abrir el cliente: si Gemini
+    falla a mitad de indexado, la memoria baja a lexico y cambia de coleccion.
+    Sin esto, el siguiente trozo se escribiria en una coleccion que no existe
+    (o, peor, con 384 dimensiones en la de 768).
+    """
+    nombre, ancho = _docs_espacio()
+    try:
+        if not client.collection_exists(nombre):
+            from qdrant_client.models import Distance, VectorParams
+
+            client.create_collection(
+                collection_name=nombre,
+                vectors_config=VectorParams(size=ancho, distance=Distance.COSINE),
+            )
+    except Exception as e:
+        log.debug("docs collection: %s", e)
+    return nombre
+
+
 def _client():
-    from memory.semantic import semantic_memory, _HAS_QDRANT
+    from memory.semantic import _HAS_QDRANT, semantic_memory
+
     if not _HAS_QDRANT:
         return None
     c = semantic_memory._ensure()
     if not c:
         return None
-    try:
-        if not c.collection_exists(_COLLECTION):
-            from qdrant_client.models import Distance, VectorParams
-            c.create_collection(collection_name=_COLLECTION,
-                                vectors_config=VectorParams(size=_DIM,
-                                                            distance=Distance.COSINE))
-    except Exception as e:
-        log.debug("docs collection: %s", e)
-        return None
+    _preparar(c)
     return c
 
 
 def _extract_text(path: str) -> str:
     ext = os.path.splitext(path)[1].lower()
     if ext in (".txt", ".md", ".markdown"):
-        with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+        with open(path, encoding="utf-8-sig", errors="replace") as f:
             return f.read(60000)
     # PDF/DOCX/ODT/RTF vía file_reader del overlay (texto; sin imágenes aquí).
     import file_reader
+
     res = file_reader.preview(path)
     if isinstance(res, dict) and res.get("ok"):
         return str(res.get("text", ""))[:60000]
@@ -131,7 +437,7 @@ def _chunks(text: str) -> list[str]:
                 out.append(cur)
             while len(p) > _CHUNK:
                 out.append(p[:_CHUNK])
-                p = p[_CHUNK - _OVERLAP:]
+                p = p[_CHUNK - _OVERLAP :]
             cur = p
     if cur:
         out.append(cur)
@@ -157,14 +463,16 @@ def _iter_files(roots: list[str]):
                 try:
                     if os.path.getsize(fp) > _MAX_BYTES:
                         continue
-                except Exception:
+                except Exception as _exc:
+                    silenciado(_exc, "library.py._iter_files")
                     continue
                 seen += 1
                 yield fp
 
 
-def index_roots(roots: list[str] | None = None, force: bool = False,
-                progress_cb=None) -> dict:
+def index_roots(
+    roots: list[str] | None = None, force: bool = False, progress_cb=None
+) -> dict:
     """Indexa (incremental salvo force). Devuelve resumen."""
     client = _client()
     if client is None:
@@ -191,11 +499,16 @@ def index_roots(roots: list[str] | None = None, force: bool = False,
             try:
                 st = os.stat(fp)
                 sig = {"mtime": st.st_mtime, "size": st.st_size}
-            except Exception:
+            except Exception as _exc:
+                silenciado(_exc, "library.py.index_roots")
                 continue
             old = indexed.get(fp)
-            if not force and isinstance(old, dict) and old.get("mtime") == sig["mtime"] \
-                    and old.get("size") == sig["size"]:
+            if (
+                not force
+                and isinstance(old, dict)
+                and old.get("mtime") == sig["mtime"]
+                and old.get("size") == sig["size"]
+            ):
                 skipped += 1
                 _indexing["done"] += 1
                 if progress_cb:
@@ -213,20 +526,33 @@ def index_roots(roots: list[str] | None = None, force: bool = False,
             for i, ch in enumerate(chs):
                 try:
                     vec = _embed(ch)
-                except Exception:
+                except Exception as _exc:
+                    silenciado(_exc, "library.py.index_roots")
                     continue
-                pts.append(PointStruct(id=_point_id(fp, i), vector=vec,
-                                       payload={"path": fp,
-                                                "name": os.path.basename(fp),
-                                                "text": ch[:1500]}))
+                if not vec:
+                    continue
+                pts.append(
+                    PointStruct(
+                        id=_point_id(fp, i),
+                        vector=vec,
+                        payload={
+                            "path": fp,
+                            "name": os.path.basename(fp),
+                            "text": ch[:1500],
+                        },
+                    )
+                )
             if pts:
                 try:
-                    client.upsert(_COLLECTION, pts)
+                    client.upsert(_preparar(client), pts)
                 except Exception as e:
                     log.debug("upsert %s: %s", fp, e)
                     continue
-            indexed[fp] = {"mtime": sig["mtime"], "size": sig["size"],
-                           "chunks": len(pts)}
+            indexed[fp] = {
+                "mtime": sig["mtime"],
+                "size": sig["size"],
+                "chunks": len(pts),
+            }
             added_files += 1
             added_chunks += len(pts)
             _indexing["done"] += 1
@@ -234,14 +560,20 @@ def index_roots(roots: list[str] | None = None, force: bool = False,
                 progress_cb(_indexing["done"], _indexing["total"])
         # Purgar archivos que ya no existen
         try:
-            from qdrant_client.models import Filter, FieldCondition, MatchValue
+            from qdrant_client.models import FieldCondition, Filter, MatchValue
+
             for fp in [k for k in indexed if k not in current_paths]:
                 try:
-                    client.delete(_COLLECTION, points_filter=Filter(
-                        must=[FieldCondition(key="path", match=MatchValue(value=fp))]))
+                    client.delete(
+                        _preparar(client),
+                        points_filter=Filter(
+                            must=[
+                                FieldCondition(key="path", match=MatchValue(value=fp))
+                            ]
+                        ),
+                    )
                 except Exception as e:
                     log.debug("purge local %s: %s", fp, e)
-                    pass
                 indexed.pop(fp, None)
         except Exception as e:
             log.debug("purge: %s", e)
@@ -251,8 +583,13 @@ def index_roots(roots: list[str] | None = None, force: bool = False,
             _save_manifest(manifest)
     finally:
         _indexing["running"] = False
-    return {"ok": True, "files": added_files, "chunks": added_chunks,
-            "skipped": skipped, "total": len(files)}
+    return {
+        "ok": True,
+        "files": added_files,
+        "chunks": added_chunks,
+        "skipped": skipped,
+        "total": len(files),
+    }
 
 
 def index_in_background(roots=None, force=False, emit=None) -> bool:
@@ -264,30 +601,45 @@ def index_in_background(roots=None, force=False, emit=None) -> bool:
         def _prog(done, total):
             if emit and total and done in (1, total // 2, total):
                 try:
-                    emit({"type": "assistant_reply",
-                          "text": f"Indexando apuntes, señor: {done}/{total} archivos…"})
+                    emit(
+                        {
+                            "type": "assistant_reply",
+                            "text": f"Indexando apuntes, señor: {done}/{total} archivos…",
+                        }
+                    )
                 except Exception as e:
                     log.debug("emit progreso: %s", e)
-                    pass
+
         try:
             res = index_roots(roots, force, _prog)
             if emit:
                 if res.get("ok"):
-                    emit({"type": "assistant_reply",
-                          "text": f"Biblioteca lista, señor: {res['files']} archivos nuevos "
-                                  f"({res['chunks']} fragmentos, {res['skipped']} ya estaban)."})
+                    emit(
+                        {
+                            "type": "assistant_reply",
+                            "text": f"Biblioteca lista, señor: {res['files']} archivos nuevos "
+                            f"({res['chunks']} fragmentos, {res['skipped']} ya estaban).",
+                        }
+                    )
                 else:
-                    emit({"type": "assistant_reply",
-                          "text": f"No pude indexar, señor: {res.get('reason', 'error')}."})
+                    emit(
+                        {
+                            "type": "assistant_reply",
+                            "text": f"No pude indexar, señor: {res.get('reason', 'error')}.",
+                        }
+                    )
         except Exception as e:
             log.debug("index bg: %s", e)
             if emit:
                 try:
-                    emit({"type": "assistant_reply",
-                          "text": f"El indexado falló, señor: {e}"})
+                    emit(
+                        {
+                            "type": "assistant_reply",
+                            "text": f"El indexado falló, señor: {e}",
+                        }
+                    )
                 except Exception as e2:
                     log.debug("emit fallo: %s", e2)
-                    pass
 
     threading.Thread(target=_run, daemon=True, name="docs-index").start()
     return True
@@ -300,15 +652,21 @@ def search_docs(query: str, limit: int = 3) -> list[dict]:
         return []
     try:
         vec = _embed(query)
-        hits = client.query_points(collection_name=_COLLECTION, query=vec,
-                                   limit=limit).points
+        hits = client.query_points(
+            collection_name=_preparar(client), query=vec, limit=limit
+        ).points
         out = []
         for p in hits:
             pl = p.payload or {}
             if pl.get("text"):
-                out.append({"name": pl.get("name", "?"), "path": pl.get("path", ""),
-                            "text": pl.get("text", "")[:1500],
-                            "score": round(float(p.score), 4)})
+                out.append(
+                    {
+                        "name": pl.get("name", "?"),
+                        "path": pl.get("path", ""),
+                        "text": pl.get("text", "")[:1500],
+                        "score": round(float(p.score), 4),
+                    }
+                )
         return out
     except Exception as e:
         log.debug("search docs: %s", e)
@@ -321,15 +679,15 @@ def forget_all() -> None:
         client = _client()
         if client is not None:
             try:
-                client.delete_collection(_COLLECTION)
+                client.delete_collection(_preparar(client))
             except Exception as e:
                 log.debug("forget drop collection: %s", e)
-                pass
     finally:
         with _lock:
             old = _load_manifest()
-            _save_manifest({"roots": [], "nc_roots": old.get("nc_roots", [""]),
-                            "files": {}})
+            _save_manifest(
+                {"roots": [], "nc_roots": old.get("nc_roots", [""]), "files": {}}
+            )
 
 
 # --------------------------------------------------------------------------- #
@@ -376,16 +734,24 @@ def set_nc_roots(roots: list[str]) -> list[str]:
 
 def nc_stats() -> dict:
     files = _load_manifest().get("files", {})
-    nc = {k: v for k, v in files.items()
-          if isinstance(k, str) and k.startswith("nc://") and isinstance(v, dict)}
-    return {"roots": get_nc_roots(), "files": len(nc),
-            "chunks": sum(int(v.get("chunks", 0)) for v in nc.values())}
+    nc = {
+        k: v
+        for k, v in files.items()
+        if isinstance(k, str) and k.startswith("nc://") and isinstance(v, dict)
+    }
+    return {
+        "roots": get_nc_roots(),
+        "files": len(nc),
+        "chunks": sum(int(v.get("chunks", 0)) for v in nc.values()),
+    }
 
 
 def _nc_walk(nc_root: str, _depth: int = 0, _out=None, _count=None):
     """Recorre WebDAV en profundidad limitada. Devuelve [(path, size, modified)]."""
     from urllib.parse import unquote
+
     from integrations.raspberry import nextcloud_list
+
     if _out is None:
         _out = []
     if _count is None:
@@ -430,8 +796,9 @@ def _nc_cache_path(nc_path: str, ext: str) -> str:
     return os.path.join(d, f"{h}{safe_ext}")
 
 
-def index_nextcloud(paths: list[str] | None = None, force: bool = False,
-                     progress_cb=None) -> dict:
+def index_nextcloud(
+    paths: list[str] | None = None, force: bool = False, progress_cb=None
+) -> dict:
     """Indexa Nextcloud (incremental salvo force). Devuelve resumen."""
     client = _client()
     if client is None:
@@ -452,18 +819,26 @@ def index_nextcloud(paths: list[str] | None = None, force: bool = False,
         # ¿sin credenciales o raíz vacía? distinguir para no mentir.
         try:
             from integrations.raspberry import nextcloud_list
+
             probe = nextcloud_list(roots[0] if roots else "")
             if isinstance(probe, dict) and probe.get("error"):
                 return {"ok": False, "reason": probe["error"]}
         except Exception as e:
             return {"ok": False, "reason": str(e)}
-        return {"ok": True, "files": 0, "chunks": 0, "skipped": 0,
-                "total": 0, "note": "Nextcloud sin documentos indexables"}
+        return {
+            "ok": True,
+            "files": 0,
+            "chunks": 0,
+            "skipped": 0,
+            "total": 0,
+            "note": "Nextcloud sin documentos indexables",
+        }
     _indexing.update(running=True, done=0, total=len(cands))
     added_files, added_chunks, skipped = 0, 0, 0
     current_keys = set()
     try:
         from integrations.raspberry import nextcloud_download_bytes
+
         for nc_path, size, modified in cands:
             key = f"nc://{nc_path}"
             current_keys.add(key)
@@ -475,8 +850,12 @@ def index_nextcloud(paths: list[str] | None = None, force: bool = False,
                 _indexing["done"] += 1
                 continue
             old = indexed.get(key)
-            if not force and isinstance(old, dict) and old.get("mtime") == modified \
-                    and old.get("size") == size:
+            if (
+                not force
+                and isinstance(old, dict)
+                and old.get("mtime") == modified
+                and old.get("size") == size
+            ):
                 skipped += 1
                 _indexing["done"] += 1
                 if progress_cb:
@@ -508,16 +887,26 @@ def index_nextcloud(paths: list[str] | None = None, force: bool = False,
             for i, ch in enumerate(chs):
                 try:
                     vec = _embed(ch)
-                except Exception:
+                except Exception as _exc:
+                    silenciado(_exc, "library.py.index_nextcloud")
                     continue
-                pts.append(PointStruct(id=_point_id(key, i), vector=vec,
-                                       payload={"path": key,
-                                                "name": os.path.basename(nc_path),
-                                                "text": ch[:1500],
-                                                "source": "nextcloud"}))
+                if not vec:
+                    continue
+                pts.append(
+                    PointStruct(
+                        id=_point_id(key, i),
+                        vector=vec,
+                        payload={
+                            "path": key,
+                            "name": os.path.basename(nc_path),
+                            "text": ch[:1500],
+                            "source": "nextcloud",
+                        },
+                    )
+                )
             if pts:
                 try:
-                    client.upsert(_COLLECTION, pts)
+                    client.upsert(_preparar(client), pts)
                 except Exception as e:
                     log.debug("nc upsert %s: %s", nc_path, e)
                     _indexing["done"] += 1
@@ -530,16 +919,26 @@ def index_nextcloud(paths: list[str] | None = None, force: bool = False,
                 progress_cb(_indexing["done"], _indexing["total"])
         # Purgar lo que ya no está en Nextcloud
         try:
-            from qdrant_client.models import Filter, FieldCondition, MatchValue
-            for fp in [k for k in indexed
-                       if isinstance(k, str) and k.startswith("nc://")
-                       and k not in current_keys]:
+            from qdrant_client.models import FieldCondition, Filter, MatchValue
+
+            for fp in [
+                k
+                for k in indexed
+                if isinstance(k, str)
+                and k.startswith("nc://")
+                and k not in current_keys
+            ]:
                 try:
-                    client.delete(_COLLECTION, points_filter=Filter(
-                        must=[FieldCondition(key="path", match=MatchValue(value=fp))]))
+                    client.delete(
+                        _preparar(client),
+                        points_filter=Filter(
+                            must=[
+                                FieldCondition(key="path", match=MatchValue(value=fp))
+                            ]
+                        ),
+                    )
                 except Exception as e:
                     log.debug("purge nc %s: %s", fp, e)
-                    pass
                 indexed.pop(fp, None)
         except Exception as e:
             log.debug("nc purge: %s", e)
@@ -549,8 +948,13 @@ def index_nextcloud(paths: list[str] | None = None, force: bool = False,
             _save_manifest(manifest)
     finally:
         _indexing["running"] = False
-    return {"ok": True, "files": added_files, "chunks": added_chunks,
-            "skipped": skipped, "total": len(cands)}
+    return {
+        "ok": True,
+        "files": added_files,
+        "chunks": added_chunks,
+        "skipped": skipped,
+        "total": len(cands),
+    }
 
 
 def index_nextcloud_background(emit=None, force: bool = False) -> bool:
@@ -563,21 +967,32 @@ def index_nextcloud_background(emit=None, force: bool = False) -> bool:
             res = index_nextcloud(force=force)
             if emit:
                 if res.get("ok"):
-                    emit({"type": "assistant_reply",
-                          "text": f"Nextcloud indexado, señor: {res['files']} archivos nuevos "
-                                  f"({res['chunks']} fragmentos, {res['skipped']} ya estaban)."})
+                    emit(
+                        {
+                            "type": "assistant_reply",
+                            "text": f"Nextcloud indexado, señor: {res['files']} archivos nuevos "
+                            f"({res['chunks']} fragmentos, {res['skipped']} ya estaban).",
+                        }
+                    )
                 else:
-                    emit({"type": "assistant_reply",
-                          "text": f"No pude indexar el Nextcloud, señor: {res.get('reason', 'error')}."})
+                    emit(
+                        {
+                            "type": "assistant_reply",
+                            "text": f"No pude indexar el Nextcloud, señor: {res.get('reason', 'error')}.",
+                        }
+                    )
         except Exception as e:
             log.debug("nc index bg: %s", e)
             if emit:
                 try:
-                    emit({"type": "assistant_reply",
-                          "text": f"El indexado del Nextcloud falló, señor: {e}"})
+                    emit(
+                        {
+                            "type": "assistant_reply",
+                            "text": f"El indexado del Nextcloud falló, señor: {e}",
+                        }
+                    )
                 except Exception as e2:
                     log.debug("emit nc fail: %s", e2)
-                    pass
 
     threading.Thread(target=_run, daemon=True, name="nc-index").start()
     return True

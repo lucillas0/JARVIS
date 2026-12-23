@@ -1,4 +1,4 @@
-/* Renderer: orbe Ultron (con post-processing) + línea de voz + WS con el brain. */
+﻿/* Renderer: orbe Ultron (con post-processing) + línea de voz + WS con el brain. */
 import { createOrbScene } from './ultron-orb.js';
 
 const root = document.getElementById('orbRoot');
@@ -22,7 +22,14 @@ function boot() {
   // Los ajustes de /config mandan: si el señor tiene animaciones activas, el
   // orbe se construye entero. Solo se salta si las apagó (anims.enabled).
   try {
-    fetch('http://127.0.0.1:8000/api/config')
+    // /api/config pide token desde que el cerebro protege todas sus rutas. El
+    // preload lo tiene (window.jarvisNet); si no estuviera, la peticion sale
+    // igual y el .catch de abajo deja el orbe en su animacion por defecto.
+    const _hdr = (window.jarvisNet && window.jarvisNet.token)
+      ? window.jarvisNet.token().then((t) => (t ? { 'X-Jarvis-Token': t } : {}))
+      : Promise.resolve({});
+    _hdr
+      .then((h) => fetch('http://127.0.0.1:8000/api/config', { headers: h }))
       .then((r) => r.json())
       .then((j) => {
         const a = (j.config && j.config.anims) || {};
@@ -52,13 +59,38 @@ document.getElementById('resetBtn').addEventListener('click', () => orb && orb.r
 let tracker = null;
 const handCursor = document.getElementById('handCursor');
 const handHintEl = document.getElementById('handHint');
+const desktopHandBtn = document.getElementById('desktopHandBtn');
+const desktopHand = window.jarvisDesktopHand;
+let nativeHand = false;
+let lastNativePoint = null;
+let handTrackerReady = false;
 
-// 'point' es el modo tableta: la yema del índice mueve el puntero por la
-// pantalla sin pellizcar. Antes solo había 'spin' y 'zoom', y por eso en esta
-// ventana no se veía nada que se moviera con la mano.
-const MODE_LABEL = {
-  idle: 'STANDBY', spin: 'PINCH · SPIN', zoom: 'ZOOM', point: 'POINTER',
-};
+function setNativeHand(active) {
+  nativeHand = active;
+  lastNativePoint = null;
+  desktopHandBtn.setAttribute('aria-pressed', String(active));
+  desktopHandBtn.textContent = active ? 'DETENER GESTOS EN WINDOWS' : 'GESTOS EN WINDOWS';
+}
+
+if (desktopHand) {
+  desktopHandBtn.hidden = false;
+  desktopHand.onStop(() => setNativeHand(false));
+  desktopHandBtn.addEventListener('click', async () => {
+    if (nativeHand) { desktopHand.stop(); setNativeHand(false); return; }
+    desktopHandBtn.disabled = true;
+    try {
+      if (!tracker) await startGestures();
+      if (handTrackerReady && await desktopHand.start()) {
+        setNativeHand(true);
+        handHint('Mueve la mano abierta. Cierra el puño para pulsar.');
+      } else {
+        handHint('Gestos en Windows requieren una cámara activa.');
+      }
+    } finally {
+      desktopHandBtn.disabled = false;
+    }
+  });
+}
 
 function handHint(texto) {
   if (!handHintEl) return;
@@ -69,44 +101,55 @@ function handHint(texto) {
 }
 
 function showStatus(st) {
-  cameraStatus.classList.toggle('ok', st.hands > 0);
-  cameraStatus.classList.toggle('pinch', st.mode === 'spin' || st.mode === 'zoom');
-  if (st.hands > 0) {
-    cameraStatus.textContent = st.hands + ' HAND' + (st.hands > 1 ? 'S' : '')
-      + ' · ' + (MODE_LABEL[st.mode] || st.mode.toUpperCase());
-  } else {
-    // Si estaba siguiendo a la mano y la ha perdido, se avisa: antes se
-    // quedaba en blanco y no se sabía si el problema era la cámara o la luz.
-    cameraStatus.textContent = 'NO HAND';
-  }
+  cameraStatus.classList.toggle('ok', st.guide === 'ready');
+  cameraStatus.textContent = st.hint || 'Cámara apagada.';
 }
 
 async function startGestures() {
   gesturesBtn.textContent = 'ABRIENDO CAMARA';
   gesturesBtn.disabled = true;
   hudError.textContent = '';
+  showStatus({ hint: 'Abriendo la cámara y preparando el seguimiento…' });
   try {
-    await window.JarvisGestures.loadMediaPipe();
     const Tracker = window.JarvisGestures.HandTracker;
     tracker = new Tracker(camVideo, camOverlay, {
-      // Modo tableta en la ventana normal: el dedo mueve el puntero.
+      // La palma mueve el puntero del orbe o el del escritorio.
       onPointer: (p) => {
+        if (nativeHand) {
+          if (handCursor) handCursor.hidden = true;
+          if (!p) lastNativePoint = null;
+          if (p?.openPalm) {
+            const position = window.JarvisGestures.pointerPosition(p, 0.88);
+            if (!lastNativePoint || position.x !== lastNativePoint.x || position.y !== lastNativePoint.y) {
+              desktopHand.point(position.x, position.y, false);
+              lastNativePoint = position;
+            }
+          }
+          return;
+        }
         if (!p) { if (handCursor) handCursor.hidden = true; return; }
         if (!handCursor) return;
+        const position = window.JarvisGestures.pointerPosition(p);
         handCursor.hidden = false;
-        handCursor.style.left = (p.x * window.innerWidth) + 'px';
-        handCursor.style.top = (p.y * window.innerHeight) + 'px';
+        handCursor.style.left = (position.x * (window.innerWidth - 1)) + 'px';
+        handCursor.style.top = (position.y * (window.innerHeight - 1)) + 'px';
         handCursor.classList.toggle('pinching', !!p.pinching);
       },
-      // Doble pellizco rápido = clic, como en una tableta.
-      onClick: () => {
+      onClick: (point) => {
+        if (nativeHand) {
+          if (point.etiqueta === 'puño') {
+            const position = window.JarvisGestures.pointerPosition(point, 0.88);
+            desktopHand.point(position.x, position.y, true);
+          }
+          return;
+        }
         if (handCursor) {
           handCursor.classList.add('clicking');
           setTimeout(() => handCursor.classList.remove('clicking'), 220);
         }
-        const el = document.elementFromPoint(
-          handCursor ? handCursor.offsetLeft : 0,
-          handCursor ? handCursor.offsetTop : 0);
+        const position = window.JarvisGestures.pointerPosition(point);
+        const el = document.elementFromPoint(position.x * (window.innerWidth - 1),
+          position.y * (window.innerHeight - 1));
         const boton = el && el.closest('button');
         if (boton && typeof boton.click === 'function') {
           boton.click();
@@ -115,8 +158,8 @@ async function startGestures() {
           handHint('Ahí no hay nada que pulsar, señor.');
         }
       },
-      onRotate: (dt, dp) => orb && orb.rotateBy(dt, dp),
-      onZoom: (f) => orb && orb.zoomBy(f),
+      onRotate: (dt, dp) => !nativeHand && orb && orb.rotateBy(dt, dp),
+      onZoom: (f) => !nativeHand && orb && orb.zoomBy(f),
       onStatus: showStatus,
     });
     // El panel se enseña ANTES de arrancar el tracker. Estaba oculto con
@@ -124,7 +167,10 @@ async function startGestures() {
     // vídeo que no está en pantalla: por eso el vídeo se quedaba negro y el
     // arranque fallaba. Ahora se ve y por eso llega imagen.
     cameraPanel.classList.add('visible');
-    await tracker.start();
+    const activeTracker = tracker;
+    await activeTracker.start();
+    if (tracker !== activeTracker || !activeTracker.running) return;
+    handTrackerReady = true;
     // Si arrancó bien, el aviso de error anterior se borra. Antes se quedaba
     // puesto 'SIN CAMARA' para siempre aunque la cámara ya funcionase, que es
     // lo que más lío ha creado.
@@ -136,6 +182,12 @@ async function startGestures() {
                                state: 'on' }));
     }
   } catch (err) {
+    if (tracker?.stream && camVideo.readyState >= 2 && /wasm|modelo|mediapipe/i.test(String(err))) {
+      showStatus({ hint: 'Hay imagen, pero el detector no cargó. Apaga la cámara y vuelve a activar los gestos.' });
+      gesturesBtn.textContent = 'APAGAR CÁMARA';
+      gesturesBtn.setAttribute('aria-pressed', 'true');
+      return;
+    }
     if (tracker) { try { tracker.stop(); } catch { /* */ } }
     tracker = null;
     cameraPanel.classList.remove('visible');
@@ -145,15 +197,13 @@ async function startGestures() {
     // Antes solo decía 'TRACKING INIT FAILED' en inglés y sin explicar qué
     // pasaba, así que no había forma de saber si era la cámara, el modelo o la
     // red. Ahora dice exactamente dónde se rompió.
-    let motibote = 'GESTOS: NO ARRANCA';
+    let motibote = 'No se pudieron iniciar los gestos. Vuelve a intentarlo.';
     if (err && err.name === 'NotAllowedError') {
-      motibote = 'GESTOS: CAMARA PERMITIDA?';
-    } else if (/camara/.test(detail)) {
-      motibote = 'GESTOS: SIN CAMARA';
+      motibote = 'Permite el acceso a la cámara en Configuración de Windows.';
     } else if (/wasm|modelo|mediapipe/i.test(detail)) {
-      motibote = 'GESTOS: MODELO NO DESCARGADO';
-    } else if (/tard/.test(detail)) {
-      motibote = 'GESTOS: SE HA COLGADO';
+      motibote = 'No cargó el detector. Comprueba la conexión y vuelve a activar los gestos.';
+    } else if (/c[aá]mara/i.test(detail)) {
+      motibote = 'La cámara no entrega imagen. Comprueba el USB o cierra la app que esté usando la cámara.';
     }
     hudError.textContent = motibote;
     hudError.title = detail;
@@ -174,12 +224,14 @@ async function startGestures() {
 }
 
 function stopGestures() {
+  handTrackerReady = false;
+  if (nativeHand) { desktopHand.stop(); setNativeHand(false); }
   if (tracker) tracker.stop();
   tracker = null;
   cameraPanel.classList.remove('visible');
   gesturesBtn.textContent = 'GESTOS OFF';
   gesturesBtn.setAttribute('aria-pressed', 'false');
-  showStatus({ hands: 0, mode: 'idle' });
+  showStatus({});
 }
 
 function toggleGestures() {
@@ -209,7 +261,7 @@ function setMicUI(muted, noMic) {
     micTranscript.classList.toggle('muted', muted);
     if (muted) micTranscript.textContent = 'Micrófono silenciado';
     else if (noMic) micTranscript.textContent = 'Sin micrófono en este equipo';
-    else if (micTranscript.textContent.indexOf('silenciado') >= 0) micTranscript.textContent = 'Micrófono activo';
+    else if (micTranscript.textContent.indexOf('silenciado') >= 0) micTranscript.textContent = 'Di «Jarvis»';
   }
 }
 
@@ -429,12 +481,45 @@ function setOrbMode(m) {
   if (orb) orb.setMode(m);
 }
 
-function connect() {
-  clearTimeout(rt);
+// El brain ya no acepta un WebSocket sin token (brain/auth.py). El proceso
+// principal lo lee del fichero de datos y lo pasa por el preload; se pide de
+// forma asincrona y se abre la conexion cuando llega, con un tope de espera
+// para que un brain lento no deje el HUD colgado sin conexion.
+let _netToken = '';
+let _netListo = false;
+
+// En Electron el token lo pasa el proceso principal por el preload. En el
+// navegador NO hay preload, asi que el brain lo inyecta en el HTML de /ui como
+// window.JARVIS_TOKEN_URL (ver _inyecta_token en brain/main.py).
+//
+// Este fichero era el UNO de los seis clientes que solo miraba el preload. Por
+// eso en un navegador (Docker, NAS, modo LITE) abria el WebSocket sin token,
+// el servidor lo rechazaba con 403 y la interfaz se quedaba con "SIN CONEXION
+// CON EL CEREBRO" para siempre: reintentaba cada 3 s y nunca pasaba, porque el
+// token no aparecia por ningun lado. Los otros tres si tienen este respaldo.
+function tokenDesdeLaPagina() {
+  return (typeof window !== 'undefined' && window.JARVIS_TOKEN_URL) || '';
+}
+
+async function conectar() {
+  _netToken = tokenDesdeLaPagina();
+  if (!_netToken && window.jarvisNet) {
+    try { _netToken = (await window.jarvisNet.query()) || ''; }
+    catch { _netToken = ''; }
+  }
+  _netListo = true;
+  abrirSocket();
+}
+function abrirSocket() {
   try {
-    ws = new WebSocket('ws://127.0.0.1:8000/ws');
+    if (!_netToken) {
+      // Sin token no hay nada que reintentar: volver a intentarlo en 3 s daria
+      // el mismo 403. Se dice una vez y se deja.
+      console.error('[JARVIS] Sin token del cerebro: revisa que /ui lo inyecte.');
+    }
+    ws = new WebSocket('ws://127.0.0.1:8000/ws' + _netToken);
   } catch {
-    rt = setTimeout(connect, 3000);
+    rt = setTimeout(_netListo ? abrirSocket : conectar, 3000);
     return;
   }
   ws.onmessage = (e) => {
@@ -448,6 +533,7 @@ function connect() {
         fakeUntil = 0;
         lineState = 'standby';
         setOrbMode('idle');
+        micSay('Di «Jarvis»');
         if (!runningAction && !healBusy) { hideActionPanel(0); ttClear(); }
       }
     } else if (d.type === 'speech_start') {
@@ -529,7 +615,7 @@ function connect() {
   ws.onclose = () => {
     ttClear(false);
     ttSet('SIN CONEXIÓN CON EL CEREBRO', 'busy');
-    rt = setTimeout(connect, 3000);
+    rt = setTimeout(_netListo ? abrirSocket : conectar, 3000);
   };
   ws.onopen = () => {
     // Al reconectar se limpia el aviso. Antes no había onopen y el
@@ -539,4 +625,4 @@ function connect() {
   };
   ws.onerror = () => { /* el onclose ya reintenta */ };
 }
-connect();
+conectar();

@@ -6,6 +6,8 @@ predeterminado 3) ventanas/escritorio 4) multimedia (Spotify y volumen).
 Cada herramienta lleva su nivel de riesgo; las sensibles pasan por el doble
 canal del Risk Engine.
 """
+
+import asyncio
 import ctypes
 import glob
 import json
@@ -13,17 +15,34 @@ import logging
 import os
 import re
 import subprocess
+import sys
 import threading
 import time
+import unicodedata
 from pathlib import Path
 
+from errores import silenciado
 from path_security import resolve_user_path, resolve_within
 
 log = logging.getLogger("tools.system")
 
-# Evitar llamadas a ctypes para cosas que no sean estrictamente necesarias.
-user32 = ctypes.windll.user32
-kernel32 = ctypes.windll.kernel32
+# ctypes.windll SOLO existe en Windows. En Linux (Docker, NAS) este import
+# reventaba con AttributeError al cargar el modulo, y como ToolManager registra
+# estas herramientas al arrancar, el contenedor entero se caia con codigo 3.
+#
+# user32 y kernel32 quedan a None fuera de Windows. Lo que los use, ya preguntar
+# por _ES_WINDOWS antes: en un NAS no hay ventanas que manejar, y las
+# herramientas se announced igual, solo que devuelven que no pueden.
+_ES_WINDOWS = os.name == "nt"
+_ES_MAC = os.name == "posix" and sys.platform == "darwin"
+_ES_LINUX = os.name == "posix" and sys.platform.startswith("linux")
+
+if _ES_WINDOWS:
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+else:
+    user32 = None
+    kernel32 = None
 APPCMDS = {"shell:appsFolder"}
 
 
@@ -39,8 +58,8 @@ APPCMDS = {"shell:appsFolder"}
 # El índice se construye en un hilo aparte para que nada de esto retrase el
 # arranque, y la versión guardada en disco se carga al instante.
 # ----------------------------------------------------------------------------- #
-_APP_INDEX: dict[str, str] = {}       # clave normalizada -> ruta completa
-_RESOLVED: dict[str, str] = {}       # lo ya resuelto en memoria (atajo total)
+_APP_INDEX: dict[str, str] = {}  # clave normalizada -> ruta completa
+_RESOLVED: dict[str, str] = {}  # lo ya resuelto en memoria (atajo total)
 _INDEX_LOCK = threading.Lock()
 _INDEX_TS = 0.0
 _INDEX_BUILT = False
@@ -68,15 +87,14 @@ _APP_ALIASES = {
     "consola": ["cmd", "windowsterminal", "wt"],
     "prompt": ["cmd"],
     "word": ["winword", "word"],
-    "hoja de calculo": ["excel", "winword"],
-    "presentacion": ["powerpoint", "winword"],
+    "hoja de calculo": ["excel"],
+    "presentacion": ["powerpoint"],
     "correo": ["outlook", "thunderbird"],
     "correo electronico": ["outlook", "thunderbird"],
     "musica": ["spotify"],
     "navegador": ["firefox", "googlechrome", "brave"],
     "firefox": ["firefox"],
     "brave": ["brave"],
-    "edge": ["msedge", "edge"],
     "captura de pantalla": ["snippingtool", "screencl sketch"],
     "virtualbox": ["virtualbox", "oraclevmvirtualbox", "vbox"],
     "vbox": ["virtualbox", "oraclevmvirtualbox", "vbox"],
@@ -84,11 +102,13 @@ _APP_ALIASES = {
     "google": ["googlechrome", "chrome"],
     "chrome": ["googlechrome", "chrome"],
     "gmail": ["gmail", "googlechrome"],
-    "word": ["winword", "word"],
-    "excel": ["excel", "winword"],
-    "powerpoint": ["powerpoint", "winword"],
+    # "word" y "paint" ya estaban definidos arriba en este mismo diccionario.
+    # Repetidos aquí no sumaban nada: en un dict la segunda definición pisa a
+    # la primera sin avisar, así que solo seUqía leer un sitio distinto al
+    # que de verdad se usa.
+    "excel": ["excel"],
+    "powerpoint": ["powerpoint"],
     "notepad": ["notepad"],
-    "paint": ["paint", "mspaint"],
     "calc": ["calc"],
     "calculator": ["calculator", "calc"],
     "explorer": ["explorer"],
@@ -97,9 +117,11 @@ _APP_ALIASES = {
     "cmd": ["cmd"],
     "vscode": ["code", "visualstudiocode"],
     "code": ["code", "visualstudiocode"],
-    "firefox": ["firefox"],
-    "brave": ["brave"],
-    "edge": ["msedge", "microsoftedge"],
+    # "edge" estaba escrito dos veces: la de arriba ponía ["msedge", "edge"] y
+    # la de abajo ["msedge", "microsoftedge"]. En un diccionario la segunda
+    # pisa a la primera sin avisar, así que el alias "edge" se perdía en
+    # silencio. Ahora hay una sola, con los dos nombres dentro.
+    "edge": ["msedge", "edge", "microsoftedge"],
     "discord": ["discord"],
     "telegram": ["telegram"],
     "steam": ["steam"],
@@ -124,7 +146,8 @@ _APP_ALIASES = {
 
 
 def _app_key(name: str) -> str:
-    return re.sub(r"[^a-z0-9]", "", (name or "").lower())
+    text = unicodedata.normalize("NFKD", (name or "").casefold())
+    return "".join(char for char in text if char.isalnum())
 
 
 # Los apodos se_NORMALIZAN_: se escriben como los dice el señor ("bloc de
@@ -138,6 +161,7 @@ for _alias, _destinos in _APP_ALIASES.items():
 def _index_file() -> Path:
     try:
         from config import DATA_DIR
+
         return Path(DATA_DIR) / "app-index.json"
     except Exception:
         return Path(os.environ.get("APPDATA", ".")) / "JARVIS" / "app-index.json"
@@ -151,22 +175,27 @@ def _load_index() -> None:
         if isinstance(data, dict) and isinstance(data.get("apps"), dict):
             _APP_INDEX.update({str(k): str(v) for k, v in data["apps"].items()})
             _INDEX_TS = float(data.get("ts") or 0)
-    except Exception:
-        pass
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "tools/system_tools.py.modulo")
 
 
 def _save_index() -> None:
     try:
         _index_file().write_text(
             json.dumps({"ts": time.time(), "apps": _APP_INDEX}, ensure_ascii=False),
-            encoding="utf-8")
+            encoding="utf-8",
+        )
     except Exception as e:
         log.debug("app-index save: %s", e)
 
 
 _NO_ES_PROGRAMA = re.compile(
     r"\b(pdf|manual|readme|ayuda|help|guia|document|licen[cs]e|licencia|"
-    r"release\s?notes|notes|changelog|uninstall|release|notes|web)\b", re.I)
+    r"release\s?notes|notes|changelog|uninstall|release|notes|web)\b",
+    re.IGNORECASE,
+)
 
 
 def _add_app(path: str) -> None:
@@ -194,7 +223,8 @@ def _build_index() -> None:
     # 1) Menú Inicio, escritorio y descargas
     bases = [
         Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs",
-        Path(os.environ.get("PROGRAMDATA", "")) / "Microsoft/Windows/Start Menu/Programs",
+        Path(os.environ.get("PROGRAMDATA", ""))
+        / "Microsoft/Windows/Start Menu/Programs",
         Path.home() / "Desktop",
         Path.home() / "Downloads",
     ]
@@ -222,7 +252,8 @@ def _build_index() -> None:
             continue
         try:
             kids = list(root.iterdir())
-        except Exception:
+        except Exception as _exc:
+            silenciado(_exc, "tools/system_tools.py._build_index")
             continue
         for kid in kids:
             n = len(_APP_INDEX)
@@ -233,8 +264,10 @@ def _build_index() -> None:
                     for p in kid.iterdir():
                         if p.suffix.lower() in (".exe", ".lnk", ".bat", ".cmd"):
                             _add_app(str(p))
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    from errores import silenciado
+
+                    silenciado(_exc, "tools/system_tools.py.modulo")
             added += len(_APP_INDEX) - n
     # 3) PATH: sin lanzar where.exe, se recorre el propio PATH
     for d in os.environ.get("PATH", "").split(os.pathsep):
@@ -247,8 +280,10 @@ def _build_index() -> None:
                     n = len(_APP_INDEX)
                     _add_app(str(p))
                     added += len(_APP_INDEX) - n
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "tools/system_tools.py.modulo")
     # 4) Alias conocidos, para que "virtualbox" gane al atajo equivocado
     for alias, targets in _APP_ALIASES.items():
         for t in targets:
@@ -328,16 +363,17 @@ def _ruta_windows(clave: str) -> str:
     exe = _WINDOWS_APPS.get(clave)
     if not exe:
         return ""
-    for carpeta in (os.path.join(os.environ.get("WINDIR", r"C:\Windows"),
-                                 "System32"),
-                    os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "")):
+    for carpeta in (
+        os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "System32"),
+        os.path.join(os.environ.get("WINDIR", r"C:\Windows"), ""),
+    ):
         ruta = os.path.join(carpeta, exe)
         if os.path.exists(ruta):
             return ruta
     return ""
 
 
-def _index_lookup(name: str) -> str | None:
+def _index_lookup(name: str, *, exact_only: bool = False) -> str | None:
     """Busca en el índice: alias exactos, alias configurados y prefijo único."""
     key = _app_key(name)
     if not key:
@@ -349,6 +385,8 @@ def _index_lookup(name: str) -> str | None:
         hit = _APP_INDEX.get(_app_key(target))
         if hit:
             return hit
+    if exact_only:
+        return _ruta_windows(key) or None
     # Prefijo único: "virtu" -> VirtualBox, sin abrir Neptune a propósito.
     # Con cobertura: si no, "userver26" se tragaba el "user" del manual en PDF
     # de VirtualBox y le abría un documento en vez de encender la máquina.
@@ -358,7 +396,16 @@ def _index_lookup(name: str) -> str | None:
             if len(k) < 4:
                 continue
             corto, largo = (k, key) if len(k) <= len(key) else (key, k)
-            if not (corto.startswith(key) or key.startswith(k)):
+            # El LARGO tiene que empezar por el corto.
+            #
+            # OJO: antes estaba al reves (`corto.startswith(key) o
+            # key.startswith(k)`), y eso hacia que CUALQUIER clave del
+            # indice mas larga que la peticion contara como coincidencia:
+            # `corto` era la peticion misma y `corto.startswith(key)` era
+            # siempre True. Medido en el contenedor: "gracias" encontraba
+            # "instalar-lite.bat" y "perfecto" tambien, y JARVIS abria un
+            # instalador en vez de contestarle.
+            if not largo.startswith(corto):
                 continue
             if min(len(corto), len(largo)) / max(len(corto), len(largo)) < 0.6:
                 continue
@@ -369,29 +416,109 @@ def _index_lookup(name: str) -> str | None:
     return _ruta_windows(key) or None
 
 
-def lookup_app(name: str) -> str | None:
+def lookup_app(name: str, *, exact_only: bool = False) -> str | None:
     """Ruta de una app por su nombre, o None si no está en el índice.
     Es la vía rápida: NO barre el disco. La usan las rutas rápidas de main.py
     para responder 'abre X' sin pasar por el modelo."""
     if not name:
         return None
     _ensure_index()
+    hit = _index_lookup(name, exact_only=exact_only)
+    if hit:
+        _RESOLVED[name.strip().lower()] = hit
+        return hit
     # Si el índice se está montando y esto falla, es que aún no ha llegado: se
     # espera a que termine antes de rendirse, para no caer en la ruta lenta.
     th = _INDEX_THREAD
     if not _INDEX_BUILT and th is not None and th.is_alive():
-        th.join(timeout=3.0)
-    hit = _index_lookup(name)
+        th.join(timeout=0.25)
+    hit = _index_lookup(name, exact_only=exact_only)
     if hit:
         _RESOLVED[name.strip().lower()] = hit
     return hit
+
+
+_START_APPS_LOCK = threading.Lock()
+_START_APPS: dict[str, set[str]] = {}
+_START_APPS_AT = 0.0
+
+
+def _catalogo_inicio() -> dict[str, set[str]]:
+    """Lee el listado de Windows, incluidas aplicaciones de Microsoft Store."""
+    global _START_APPS, _START_APPS_AT
+    with _START_APPS_LOCK:
+        now = time.monotonic()
+        if _START_APPS_AT and now - _START_APPS_AT < 300:
+            return _START_APPS
+        try:
+            result = subprocess.run(
+                ["powershell.exe", "-NoProfile", "-NonInteractive", "-Command",
+                 "[Console]::OutputEncoding=[Text.Encoding]::UTF8; "
+                 "Get-StartApps | Select-Object Name,AppID | ConvertTo-Json -Compress"],
+                stdin=subprocess.DEVNULL, capture_output=True, encoding="utf-8-sig",
+                timeout=4, check=True, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+            entries = json.loads(result.stdout or "[]")
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return _START_APPS
+        catalog: dict[str, set[str]] = {}
+        for entry in entries if isinstance(entries, list) else [entries]:
+            if not isinstance(entry, dict):
+                continue
+            key = _app_key(entry.get("Name") or "")
+            app_id = entry.get("AppID")
+            if key and isinstance(app_id, str) and app_id:
+                catalog.setdefault(key, set()).add(app_id)
+        _START_APPS = catalog
+        _START_APPS_AT = time.monotonic()
+        return _START_APPS
+
+
+_DESKTOP_NAMES = {
+    "claude": "Claude",
+    "claudedesktop": "Claude",
+    "claudedeescritorio": "Claude",
+    "clod": "Claude",
+    "claud": "Claude",
+}
+
+
+def desktop_app_name(name: str) -> str | None:
+    return _DESKTOP_NAMES.get(_app_key(name))
+
+
+def open_known_windows_app(name: str) -> str | None:
+    """Activa una app con su registro de Inicio o con el acceso exacto del índice."""
+    if not _ES_WINDOWS:
+        return None
+    canonical = desktop_app_name(name) or name
+    catalog = _catalogo_inicio()
+    matches = catalog.get(_app_key(name)) or catalog.get(_app_key(canonical), set())
+    if len(matches) > 1:
+        raise OSError("Hay varios accesos con ese nombre en el menú Inicio.")
+    start_error = None
+    if matches:
+        target = "shell:AppsFolder\\" + next(iter(matches))
+        try:
+            os.startfile(target)
+            return target
+        except OSError as exc:
+            start_error = exc
+    target = lookup_app(canonical, exact_only=True)
+    if target and os.path.isfile(target):
+        os.startfile(target)
+        return target
+    if start_error is not None:
+        raise start_error
+    return None
 
 
 # Se carga el disco al importar el módulo (instantáneo) y se refresca en segundo
 # plano por si desde la última ejecución se instaló algo nuevo.
 _load_index()
 _ensure_index()
-
+if _ES_WINDOWS:
+    threading.Thread(target=_catalogo_inicio, name="start-apps-index", daemon=True).start()
 
 
 # ----------------------------------------------------------------------------- #
@@ -510,20 +637,34 @@ def _launch_native(target: str) -> subprocess.CompletedProcess:
 
 
 def _is_url(s: str) -> bool:
-    return re.match(r"^[a-z][a-z0-9+.-]*://", s.strip(), re.I) is not None
+    return re.match(r"^[a-z][a-z0-9+.-]*://", s.strip(), re.IGNORECASE) is not None
 
 
 def _command_path(cmd: str) -> str | None:
     """Devuelve la ruta completa del ejecutable vía where.exe, o None."""
     try:
+        # where.exe escribe en la página de códigos de la consola, y las rutas que
+        # devuelve llevan acentos con facilidad ("C:\Users\...\Program Files" en un
+        # Windows en español, perfiles con ñ o tildes...). Sin errors= el hilo
+        # lector de subprocess moría con UnicodeDecodeError, stdout llegaba a
+        # None y el .strip() de abajo era un AttributeError: open_app dejaba de
+        # encontrar cualquier programa instalado en una ruta con tildes.
         r = subprocess.run(
-            ["where.exe", cmd], capture_output=True, text=True, timeout=3,
+            ["where.exe", cmd],
+            capture_output=True,
+            text=True,
+            timeout=3,
+            encoding="utf-8",
+            errors="replace",
             creationflags=_NO_WINDOW,
+            check=False,
         )
-        if r.returncode == 0 and r.stdout.strip():
-            return r.stdout.strip().splitlines()[0]
-    except Exception:
-        pass
+        if r.returncode == 0 and (r.stdout or "").strip():
+            return (r.stdout or "").strip().splitlines()[0]
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "tools/system_tools.py.modulo")
     return None
 
 
@@ -600,7 +741,8 @@ def _resolve_open_target(name: str) -> str:
     # 4) Búsqueda en el menú Inicio (barata: son pocas carpetas).
     paths = [
         Path(os.environ.get("APPDATA", "")) / "Microsoft/Windows/Start Menu/Programs",
-        Path(os.environ.get("PROGRAMDATA", "")) / "Microsoft/Windows/Start Menu/Programs",
+        Path(os.environ.get("PROGRAMDATA", ""))
+        / "Microsoft/Windows/Start Menu/Programs",
         Path.home() / "Desktop",
     ]
     for base in paths:
@@ -629,8 +771,13 @@ def _resolve_open_target(name: str) -> str:
 
 def _command_exists(cmd: str) -> bool:
     try:
-        r = subprocess.run(["where.exe", cmd], capture_output=True, timeout=3,
-                           creationflags=_NO_WINDOW)
+        r = subprocess.run(
+            ["where.exe", cmd],
+            capture_output=True,
+            timeout=3,
+            creationflags=_NO_WINDOW,
+            check=False,
+        )
         return r.returncode == 0
     except Exception:
         return False
@@ -639,7 +786,6 @@ def _command_exists(cmd: str) -> bool:
 def _fixed_drives() -> list[str]:
     drives = []
     try:
-        from ctypes import wintypes
         bitmask = kernel32.GetLogicalDrives()
         for i in range(26):
             if bitmask >> i & 1:
@@ -657,8 +803,17 @@ def _search_disk(root: str, name: str) -> list[str]:
     una eternidad. Es mejor que la búsqueda de Windows en la mayoría de casos."""
     results: list[str] = []
     start = time.time()
-    skip = {"$Recycle.Bin", "System Volume Information", "Windows", "node_modules",
-            "AppData", "ProgramData", "$WinREAgent", "Recovery", "Temp"}
+    skip = {
+        "$Recycle.Bin",
+        "System Volume Information",
+        "Windows",
+        "node_modules",
+        "AppData",
+        "ProgramData",
+        "$WinREAgent",
+        "Recovery",
+        "Temp",
+    }
     for dirpath, dirnames, filenames in os.walk(root):
         dirnames[:] = [d for d in dirnames if d not in skip and not d.startswith("$")]
         for f in filenames:
@@ -675,9 +830,66 @@ def open_app_handler(params: dict) -> dict:
     app = params.get("app_name") or params.get("name")
     if not app:
         raise ValueError("Falta el nombre de la app")
+    if _ES_WINDOWS:
+        target = open_known_windows_app(app)
+        if target:
+            return {"opened": app, "target": target, "rc": 0}
+        if desktop_app_name(app):
+            raise FileNotFoundError(f"No encuentro {desktop_app_name(app)} en Windows.")
     target = _resolve_open_target(app)
-    r = _launch_native(target)
-    return {"opened": app, "target": target, "rc": r.returncode}
+
+    if _ES_WINDOWS:
+        # Windows: use _launch_native which uses os.startfile or cmd /c start
+        r = _launch_native(target)
+        return {"opened": app, "target": target, "rc": r.returncode}
+    elif _ES_MAC:
+        # MAC: use open -a or osascript
+        import subprocess
+
+        try:
+            # Try using 'open -a' first
+            r = subprocess.run(
+                ["open", "-a", target] if not _is_url(target) else ["open", target],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            return {"opened": app, "target": target, "rc": r.returncode}
+        except Exception:
+            # Fallback: use osascript
+            try:
+                r = subprocess.run(
+                    [
+                        "osascript",
+                        "-e",
+                        f'tell application "System Events" to start application "{target}"',
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                    check=False,
+                )
+                return {"opened": app, "target": target, "rc": r.returncode}
+            except Exception as e2:
+                return {"opened": app, "target": target, "rc": 1, "error": str(e2)}
+    elif _ES_LINUX:
+        # Linux: use xdg-open
+        import subprocess
+
+        try:
+            r = subprocess.run(
+                ["xdg-open", target],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            return {"opened": app, "target": target, "rc": r.returncode}
+        except Exception as e:
+            return {"opened": app, "target": target, "rc": 1, "error": str(e)}
+    else:
+        raise RuntimeError("No soportado en esta plataforma")
 
 
 def open_file_handler(params: dict) -> dict:
@@ -693,8 +905,35 @@ def open_file_handler(params: dict) -> dict:
         if not hit:
             raise FileNotFoundError("No encuentro el archivo en tu carpeta de usuario")
         path = resolve_user_path(hit[0], must_exist=True)
-    r = _os_start(path)
-    return {"opened": path, "rc": r.returncode}
+    if _ES_WINDOWS:
+        r = _os_start(path)
+        return {"opened": path, "rc": r.returncode}
+    elif _ES_MAC:
+        import subprocess
+
+        try:
+            r = subprocess.run(
+                ["open", path], capture_output=True, text=True, timeout=30, check=False
+            )
+            return {"opened": path, "rc": r.returncode}
+        except Exception as e:
+            return {"opened": path, "rc": 1, "error": str(e)}
+    elif _ES_LINUX:
+        import subprocess
+
+        try:
+            r = subprocess.run(
+                ["xdg-open", path],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            return {"opened": path, "rc": r.returncode}
+        except Exception as e:
+            return {"opened": path, "rc": 1, "error": str(e)}
+    else:
+        raise RuntimeError("No soportado en esta plataforma")
 
 
 # ----------------------------------------------------------------------------- #
@@ -703,10 +942,15 @@ def open_file_handler(params: dict) -> dict:
 def _default_browser() -> str:
     try:
         import winreg
-        with winreg.OpenKey(winreg.HKEY_CURRENT_USER,
-                            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice") as k:
+
+        with winreg.OpenKey(
+            winreg.HKEY_CURRENT_USER,
+            r"Software\Microsoft\Windows\Shell\Associations\UrlAssociations\http\UserChoice",
+        ) as k:
             progid = winreg.QueryValueEx(k, "ProgId")[0]
-        with winreg.OpenKey(winreg.HKEY_CLASSES_ROOT, progid + r"\shell\open\command") as k:
+        with winreg.OpenKey(
+            winreg.HKEY_CLASSES_ROOT, progid + r"\shell\open\command"
+        ) as k:
             cmd = winreg.QueryValueEx(k, "")[0]
         m = re.search(r'"(.*?\.exe)"', cmd)
         return m.group(1) if m else cmd.strip('"')
@@ -726,11 +970,14 @@ def open_browser_handler(params: dict) -> dict:
 def web_search_handler(params: dict) -> dict:
     query = params.get("query", "")
     engine = params.get("engine", "google")
-    urls = {"google": "https://www.google.com/search?q=",
-            "bing": "https://www.bing.com/search?q=",
-            "duckduckgo": "https://duckduckgo.com/?q="}
+    urls = {
+        "google": "https://www.google.com/search?q=",
+        "bing": "https://www.bing.com/search?q=",
+        "duckduckgo": "https://duckduckgo.com/?q=",
+    }
     base = urls.get(engine, urls["google"])
     from urllib.parse import quote
+
     url = base + quote(query)
     _launch_native(url)
     return {"opened": url}
@@ -741,6 +988,14 @@ def web_search_handler(params: dict) -> dict:
 # ----------------------------------------------------------------------------- #
 def _find_window(title_fragment: str):
     """Devuelve handle de la primera ventana visible cuyo título contenga el fragmento."""
+    # En Linux (Docker, NAS) user32 es None: no hay gestion de ventanas de
+    # Windows. Se dice con un mensaje claro en vez de reventar con
+    # "NoneType has no attribute", que es lo que pasaba al llamar a estas
+    # herramientas desde un contenedor.
+    if not _ES_WINDOWS or user32 is None:
+        raise RuntimeError(
+            "La gestion de ventanas solo funciona en Windows; aqui no hay ventanas que minimizar ni enfocar."
+        )
     enum = []
 
     @ctypes.WINFUNCTYPE(ctypes.c_bool, ctypes.c_void_p, ctypes.c_void_p)
@@ -771,17 +1026,103 @@ def _show_window(hwnd, flag: int) -> dict:
 
 
 def minimize_window_handler(params: dict) -> dict:
-    hwnd = _find_window(params.get("title", ""))
-    if not hwnd:
-        raise RuntimeError("No hay ninguna ventana que minimizar")
-    return _show_window(hwnd, 6)  # SW_MINIMIZE
+    if _ES_WINDOWS:
+        hwnd = _find_window(params.get("title", ""))
+        if not hwnd:
+            raise RuntimeError("No hay ninguna ventana que minimizar")
+        return _show_window(hwnd, 6)  # SW_MINIMIZE
+    elif _ES_MAC:
+        import subprocess
+
+        title = params.get("title", "")
+        try:
+            # Use osascript to minimize by title
+            r = subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    f'tell application "System Events" to set minimized of every process whose name contains "{title}" to true',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            return {"minimized": title, "rc": r.returncode}
+        except Exception as e:
+            return {"minimized": title, "rc": 1, "error": str(e)}
+    elif _ES_LINUX:
+        import subprocess
+
+        title = params.get("title", "")
+        try:
+            # Try wmctrl first
+            r = subprocess.run(
+                ["wmctrl", "-r", title, "-b", "add,maximized_vert,maximized_horz"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            # Minimize using wmctrl
+            r2 = subprocess.run(
+                ["wmctrl", "-i", "-r", title, "-b", "add,hidden"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            return {"minimized": title, "rc": r2.returncode}
+        except Exception as e:
+            return {"minimized": title, "rc": 1, "error": str(e)}
+    else:
+        raise RuntimeError("No soportado en esta plataforma")
 
 
 def maximize_window_handler(params: dict) -> dict:
-    hwnd = _find_window(params.get("title", ""))
-    if not hwnd:
-        raise RuntimeError("No hay ninguna ventana que maximizar")
-    return _show_window(hwnd, 3)  # SW_MAXIMIZE
+    if _ES_WINDOWS:
+        hwnd = _find_window(params.get("title", ""))
+        if not hwnd:
+            raise RuntimeError("No hay ninguna ventana que maximizar")
+        return _show_window(hwnd, 3)  # SW_MAXIMIZE
+    elif _ES_MAC:
+        import subprocess
+
+        title = params.get("title", "")
+        try:
+            # Use osascript to maximize by title
+            r = subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    f'tell application "System Events" to set normalized of every process whose name contains "{title}" to true',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            return {"maximized": title, "rc": r.returncode}
+        except Exception as e:
+            return {"maximized": title, "rc": 1, "error": str(e)}
+    elif _ES_LINUX:
+        import subprocess
+
+        title = params.get("title", "")
+        try:
+            # Try wmctrl to maximize
+            r = subprocess.run(
+                ["wmctrl", "-r", title, "-b", "add,maximized_vert,maximized_horz"],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            return {"maximized": title, "rc": r.returncode}
+        except Exception as e:
+            return {"maximized": title, "rc": 1, "error": str(e)}
+    else:
+        raise RuntimeError("No soportado en esta plataforma")
 
 
 def focus_window_handler(params: dict) -> dict:
@@ -793,13 +1134,56 @@ def focus_window_handler(params: dict) -> dict:
 
 def switch_window_handler(params: dict) -> dict:
     """Trae a primer plano la ventana indicada (cambio de ventana por voz)."""
-    title = params.get("title", "")
-    if not title:
-        raise RuntimeError("Dime a qué ventana cambiar")
-    hwnd = _find_window(title)
-    if not hwnd:
-        raise RuntimeError(f"No encuentro la ventana de {title}")
-    return _show_window(hwnd, 5)
+    if _ES_WINDOWS:
+        title = params.get("title", "")
+        if not title:
+            raise RuntimeError("Dime a qué ventana cambiar")
+        hwnd = _find_window(title)
+        if not hwnd:
+            raise RuntimeError(f"No encuentro la ventana de {title}")
+        return _show_window(hwnd, 5)
+    elif _ES_MAC:
+        import subprocess
+
+        title = params.get("title", "")
+        if not title:
+            raise RuntimeError("Dime a qué ventana cambiar")
+        try:
+            # Use osascript to focus by title
+            r = subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    f'tell application "System Events" to set frontmost of every process whose name contains "{title}" to true',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            return {"switched": title, "rc": r.returncode}
+        except Exception as e:
+            return {"switched": title, "rc": 1, "error": str(e)}
+    elif _ES_LINUX:
+        import subprocess
+
+        title = params.get("title", "")
+        if not title:
+            raise RuntimeError("Dime a qué ventana cambiar")
+        try:
+            # Try wmctrl to focus
+            r = subprocess.run(
+                ["wmctrl", "-a", title],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            return {"switched": title, "rc": r.returncode}
+        except Exception as e:
+            return {"switched": title, "rc": 1, "error": str(e)}
+    else:
+        raise RuntimeError("No soportado en esta plataforma")
 
 
 # ----------------------------------------------------------------------------- #
@@ -820,11 +1204,14 @@ def spotify_pause_handler(params: dict) -> dict:
     si no, envía la media key (toggle, fiable en la práctica para 'pausa')."""
     try:
         from integrations import spotify
+
         if spotify.available():
             spotify.pause()
             return {"spotify": "pause", "via": "api"}
-    except Exception:
-        pass
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "tools/system_tools.py.modulo")
     if _spotify_running():
         _send_media_key(0xB3)
     return {"spotify": "pause", "via": "media_key"}
@@ -843,6 +1230,7 @@ def spotify_prev_handler(params: dict) -> dict:
 def spotify_search_handler(params: dict) -> dict:
     """Busca canciones en Spotify (API)."""
     from integrations import spotify
+
     q = (params.get("query", "") or "").strip()
     if not q:
         raise ValueError("Falta la búsqueda.")
@@ -852,12 +1240,14 @@ def spotify_search_handler(params: dict) -> dict:
 def spotify_playlists_handler(params: dict) -> dict:
     """Tus playlists de Spotify (API)."""
     from integrations import spotify
+
     return {"playlists": spotify.get_playlists()}
 
 
 def spotify_play_name_handler(params: dict) -> dict:
     """Reproduce una playlist por nombre (API) o una canción (búsqueda+URI)."""
     from integrations import spotify
+
     name = (params.get("name", "") or "").strip()
     kind = (params.get("kind", "") or "playlist").strip().lower()
     if not name:
@@ -884,15 +1274,29 @@ def volume_set_handler(params: dict) -> dict:
 
 def _spotify_running() -> bool:
     try:
-        r = subprocess.run(["tasklist", "/FI", "IMAGENAME eq Spotify.exe"],
-                           capture_output=True, text=True, timeout=10,
-                           creationflags=_NO_WINDOW)
-        return "Spotify.exe" in r.stdout
+        # encoding+errors no son Aqui: tasklist escribe en la pagina de codigos
+        # de la consola (cp850 en un Windows en espanol), no en UTF-8. Sin esto
+        # el hilo lector de subprocess moria con UnicodeDecodeError, stdout
+        # llegaba a None, y el TypeError de abajo lo comia el except: esta
+        # funcion devolvia False SIEMPRE y nadie se enteraba.
+        r = subprocess.run(
+            ["tasklist", "/FI", "IMAGENAME eq Spotify.exe"],
+            capture_output=True,
+            text=True,
+            timeout=10,
+            encoding="utf-8",
+            errors="replace",
+            creationflags=_NO_WINDOW,
+            check=False,
+        )
+        return "Spotify.exe" in (r.stdout or "")
     except Exception:
         return False
 
 
 def _send_media_key(vk: int) -> None:
+    if not _ES_WINDOWS or user32 is None:
+        raise RuntimeError("Las teclas multimedia solo funcionan en Windows.")
     ctypes.windll.user32.keybd_event(vk, 0, 0, 0)
     ctypes.windll.user32.keybd_event(vk, 0, 2, 0)  # KEYEVENTF_KEYUP
 
@@ -900,27 +1304,29 @@ def _send_media_key(vk: int) -> None:
 def _set_volume(level: int) -> None:
     # Control de volumen maestro con API de Windows (mixer del endpoint de audio).
     try:
-        from ctypes import POINTER, cast, wintypes
-        from ctypes.wintypes import DWORD
         # CoCreateInstance IAudioEndpointVolume
-        import comtypes
-        from comtypes import GUID, CoCreateInstance, CLSCTX_ALL
-        from comtypes.automation import IDispatch
-        IID_IDeviceEnumerator = GUID("{a95664d2-9614-4f35-a746-de8db63617e6}")
-        CLSID_MMDeviceEnumerator = GUID("{bcde0395-e52f-467c-8e3d-c4579291692e}")
+        from comtypes import GUID
+
+        _IID_IDeviceEnumerator = GUID("{a95664d2-9614-4f35-a746-de8db63617e6}")
+        _CLSID_MMDeviceEnumerator = GUID("{bcde0395-e52f-467c-8e3d-c4579291692e}")
         # Usamos pyaudiowpatch si está, sino comtypes genérico.
         try:
             from pycaw.pycaw import AudioUtilities
+
             sessions = AudioUtilities.GetAllSessions()
             for s in sessions:
                 try:
                     vol = s.SimpleAudioVolume
                     vol.SetMasterVolume(level / 100.0, None)
-                except Exception:
-                    pass
+                except Exception as _exc:
+                    from errores import silenciado
+
+                    silenciado(_exc, "tools/system_tools.py.modulo")
             return
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "tools/system_tools.py.modulo")
     except Exception as e:
         log.warning("Control de volumen WM falló (%s); uso nircmd si existe", e)
     # Último recurso: atajo de teclado (impreciso) — evitamos, mejor nircmd/soundvolumecommand
@@ -931,16 +1337,23 @@ def mute_notifications_handler(params: dict) -> dict:
     """Modo no molestar (reuniones): desactiva toasts vía registro y, si no, baja volumen."""
     try:
         import winreg
+
         key_path = r"Software\Microsoft\Windows\CurrentVersion\Notifications"
-        with winreg.CreateKeyEx(winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_WRITE) as k:
-            winreg.SetValueEx(k, "NOC_GLOBAL_SETTING_TOASTS_ENABLED", 0, winreg.REG_DWORD, 0)
+        with winreg.CreateKeyEx(
+            winreg.HKEY_CURRENT_USER, key_path, 0, winreg.KEY_WRITE
+        ) as k:
+            winreg.SetValueEx(
+                k, "NOC_GLOBAL_SETTING_TOASTS_ENABLED", 0, winreg.REG_DWORD, 0
+            )
         return {"notifications": "off", "method": "registry"}
     except Exception as e:
         log.info("mute_notifications: registry no disponible (%s); bajo volumen", e)
         try:
             _set_volume(20)
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "tools/system_tools.py.modulo")
         return {"notifications": "off", "method": "volume_fallback"}
 
 
@@ -953,15 +1366,27 @@ def _browser_exe(name: str) -> str | None:
     pfx = os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")
     lad = os.environ.get("LOCALAPPDATA", "")
     cands = {
-        "brave": [os.path.join(pf, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"),
-                  os.path.join(lad, "BraveSoftware", "Brave-Browser", "Application", "brave.exe")],
-        "chrome": [os.path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
-                   os.path.join(pfx, "Google", "Chrome", "Application", "chrome.exe"),
-                   os.path.join(lad, "Google", "Chrome", "Application", "chrome.exe")],
-        "edge": [os.path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
-                 os.path.join(pfx, "Microsoft", "Edge", "Application", "msedge.exe")],
-        "firefox": [os.path.join(pf, "Mozilla Firefox", "firefox.exe"),
-                    os.path.join(pfx, "Mozilla Firefox", "firefox.exe")],
+        "brave": [
+            os.path.join(
+                pf, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"
+            ),
+            os.path.join(
+                lad, "BraveSoftware", "Brave-Browser", "Application", "brave.exe"
+            ),
+        ],
+        "chrome": [
+            os.path.join(pf, "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(pfx, "Google", "Chrome", "Application", "chrome.exe"),
+            os.path.join(lad, "Google", "Chrome", "Application", "chrome.exe"),
+        ],
+        "edge": [
+            os.path.join(pf, "Microsoft", "Edge", "Application", "msedge.exe"),
+            os.path.join(pfx, "Microsoft", "Edge", "Application", "msedge.exe"),
+        ],
+        "firefox": [
+            os.path.join(pf, "Mozilla Firefox", "firefox.exe"),
+            os.path.join(pfx, "Mozilla Firefox", "firefox.exe"),
+        ],
     }.get(n, [])
     for p in cands:
         if p and os.path.exists(p):
@@ -984,33 +1409,65 @@ def open_url_handler(params: dict) -> dict:
     exe = _browser_exe(browser)
     if not exe:
         raise RuntimeError(f"No encuentro el navegador '{browser}' instalado")
-    subprocess.Popen([exe, url], stdin=subprocess.DEVNULL,
-                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                     creationflags=_NO_WINDOW, close_fds=True)
+    subprocess.Popen(
+        [exe, url],
+        stdin=subprocess.DEVNULL,
+        stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL,
+        creationflags=_NO_WINDOW,
+        close_fds=True,
+    )
     try:
         _show_window(_find_window(os.path.basename(exe).replace(".exe", "")), 9)
-    except Exception:
-        pass
+    except Exception as _exc:
+        from errores import silenciado
+
+        silenciado(_exc, "tools/system_tools.py.modulo")
     return {"opened": url, "browser": browser}
 
 
 # --- Teclado vía SendInput (sin dependencias) ---
 _KEYEVENTF_KEYUP = 0x0002
-_VK_MODS = {"ctrl": 0x11, "alt": 0x12, "shift": 0x10, "win": 0x5B,
-            "control": 0x11, "windows": 0x5B}
-_VK_NAMED = {"enter": 0x0D, "tab": 0x09, "escape": 0x1B, "esc": 0x1B,
-             "space": 0x20, "espacio": 0x20, "backspace": 0x08, "delete": 0x2E,
-             "supr": 0x2E, "up": 0x26, "down": 0x28, "left": 0x25,
-             "right": 0x27, "home": 0x24, "end": 0x23, "insert": 0x2D,
-             "pageup": 0x21, "pagedown": 0x22}
+_VK_MODS = {
+    "ctrl": 0x11,
+    "alt": 0x12,
+    "shift": 0x10,
+    "win": 0x5B,
+    "control": 0x11,
+    "windows": 0x5B,
+}
+_VK_NAMED = {
+    "enter": 0x0D,
+    "tab": 0x09,
+    "escape": 0x1B,
+    "esc": 0x1B,
+    "space": 0x20,
+    "espacio": 0x20,
+    "backspace": 0x08,
+    "delete": 0x2E,
+    "supr": 0x2E,
+    "up": 0x26,
+    "down": 0x28,
+    "left": 0x25,
+    "right": 0x27,
+    "home": 0x24,
+    "end": 0x23,
+    "insert": 0x2D,
+    "pageup": 0x21,
+    "pagedown": 0x22,
+}
 for _i in range(1, 13):
     _VK_NAMED[f"f{_i}"] = 0x6F + _i
 
 
 class _KEYBDINPUT(ctypes.Structure):
-    _fields_ = [("wVk", ctypes.c_ushort), ("wScan", ctypes.c_ushort),
-                ("dwFlags", ctypes.c_ulong), ("time", ctypes.c_ulong),
-                ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong))]
+    _fields_ = [
+        ("wVk", ctypes.c_ushort),
+        ("wScan", ctypes.c_ushort),
+        ("dwFlags", ctypes.c_ulong),
+        ("time", ctypes.c_ulong),
+        ("dwExtraInfo", ctypes.POINTER(ctypes.c_ulong)),
+    ]
 
 
 class _INPUT(ctypes.Structure):
@@ -1018,9 +1475,9 @@ class _INPUT(ctypes.Structure):
 
 
 def _key_event(vk: int, up: bool = False) -> None:
-    ki = _KEYBDINPUT(wVk=vk, wScan=0,
-                     dwFlags=_KEYEVENTF_KEYUP if up else 0,
-                     time=0, dwExtraInfo=None)
+    ki = _KEYBDINPUT(
+        wVk=vk, wScan=0, dwFlags=_KEYEVENTF_KEYUP if up else 0, time=0, dwExtraInfo=None
+    )
     # Puntero nulo válido para dwExtraInfo (ULONG_PTR 0).
     ki.dwExtraInfo = ctypes.POINTER(ctypes.c_ulong)()
     inp = _INPUT(type=1, ki=ki)
@@ -1058,42 +1515,108 @@ def translate_keys(spec: str) -> list[tuple[str, int]]:
 
 
 def press_keys_handler(params: dict) -> dict:
-    """Pulsa teclas/atajos: 'enter', 'ctrl+t', 'alt+tab', 'ctrl+l', 'f5'..."""
-    seq = translate_keys(params.get("keys", ""))
-    window = (params.get("window") or "").strip()
-    if window:
-        hwnd = _find_window(window)
-        if not hwnd:
-            raise RuntimeError(f"No encuentro la ventana '{window}'")
-        _show_window(hwnd, 9)
-        time.sleep(0.4)
-    for action, vk in seq:
-        if action == "down":
-            _key_event(vk, False)
-        elif action == "up":
-            _key_event(vk, True)
-        else:
-            _tap_key(vk)
-    return {"pressed": params.get("keys", ""), "window": window or "activa"}
+    """Pulsa teclas/atajos: 'enter', 'ctrl+t', 'alt+tab', 'ctrl/l', 'f5'..."""
+    if _ES_WINDOWS:
+        seq = translate_keys(params.get("keys", ""))
+        window = (params.get("window") or "").strip()
+        if window:
+            hwnd = _find_window(window)
+            if not hwnd:
+                raise RuntimeError(f"No encuentro la ventana '{window}'")
+            _show_window(hwnd, 9)
+            time.sleep(0.4)
+        for action, vk in seq:
+            if action == "down":
+                _key_event(vk, False)
+            elif action == "up":
+                _key_event(vk, True)
+            else:
+                _tap_key(vk)
+        return {"pressed": params.get("keys", ""), "window": window or "activa"}
+    elif _ES_MAC:
+        import subprocess
+
+        keys = params.get("keys", "")
+        window = (params.get("window") or "").strip()
+        try:
+            # Parse keys for macOS
+            # Convert common Windows shortcuts to macOS equivalents
+            _key_map = {
+                "ctrl": "command",
+                "alt": "option",
+                "shift": "shift",
+                "enter": "return",
+                "tab": "tab",
+            }
+            _appscript = __import__("appscript", fromlist=["app"])
+            # Try using osascript
+            r = subprocess.run(
+                ["osascript", "-e", f'tell application "System Events" to key {keys}'],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            return {"pressed": keys, "window": window or "activa", "rc": r.returncode}
+        except Exception as e:
+            return {
+                "pressed": keys,
+                "window": window or "activa",
+                "rc": 1,
+                "error": str(e),
+            }
+    elif _ES_LINUX:
+        import subprocess
+
+        keys = params.get("keys", "")
+        window = (params.get("window") or "").strip()
+        try:
+            # Try xdotool for Linux
+            # Map common keys
+            r = subprocess.run(
+                ["xdotool", "key", keys],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            return {"pressed": keys, "window": window or "activa", "rc": r.returncode}
+        except Exception as e:
+            return {
+                "pressed": keys,
+                "window": window or "activa",
+                "rc": 1,
+                "error": str(e),
+            }
+    else:
+        raise RuntimeError("No soportado en esta plataforma")
 
 
 # --- Portapapeles vía ctypes (pegar Unicode: acentos, código, emojis) ---
 _CF_UNICODETEXT = 13
 
 _VOID_P = ctypes.c_void_p
-kernel32.GlobalAlloc.restype = _VOID_P
-kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
-kernel32.GlobalLock.restype = _VOID_P
-kernel32.GlobalLock.argtypes = [_VOID_P]
-kernel32.GlobalUnlock.argtypes = [_VOID_P]
-kernel32.GlobalSize.restype = ctypes.c_size_t
-kernel32.GlobalSize.argtypes = [_VOID_P]
-kernel32.GlobalFree.argtypes = [_VOID_P]
-user32.OpenClipboard.argtypes = [_VOID_P]
-user32.GetClipboardData.restype = _VOID_P
-user32.GetClipboardData.argtypes = [ctypes.c_uint]
-user32.SetClipboardData.restype = _VOID_P
-user32.SetClipboardData.argtypes = [ctypes.c_uint, _VOID_P]
+
+# Todo esto se ejecuta AL IMPORTAR el modulo. Sin el if, en Linux revienta con
+#     'NoneType' object has no attribute 'GlobalAlloc'
+# porque kernel32 y user32 son None ahi. Y como ToolManager registra las
+# herramientas dentro de un unico try, el fallo se lleva por delante TODAS:
+# el contenedor arrancaba "bien" pero con cero herramientas, sin decir nada.
+# Solo se declara el portapapeles donde de verdad existe: en Windows.
+if _ES_WINDOWS and user32 is not None and kernel32 is not None:
+    kernel32.GlobalAlloc.restype = _VOID_P
+    kernel32.GlobalAlloc.argtypes = [ctypes.c_uint, ctypes.c_size_t]
+    kernel32.GlobalLock.restype = _VOID_P
+    kernel32.GlobalLock.argtypes = [_VOID_P]
+    kernel32.GlobalUnlock.argtypes = [_VOID_P]
+    kernel32.GlobalSize.restype = ctypes.c_size_t
+    kernel32.GlobalSize.argtypes = [_VOID_P]
+    kernel32.GlobalFree.argtypes = [_VOID_P]
+    user32.OpenClipboard.argtypes = [_VOID_P]
+    user32.GetClipboardData.restype = _VOID_P
+    user32.GetClipboardData.argtypes = [ctypes.c_uint]
+    user32.SetClipboardData.restype = _VOID_P
+    user32.SetClipboardData.argtypes = [ctypes.c_uint, _VOID_P]
 
 
 def _clipboard_get() -> str | None:
@@ -1138,190 +1661,310 @@ def _clipboard_set(text: str) -> None:
                     return
                 finally:
                     user32.CloseClipboard()
-        except Exception:
-            pass
+        except Exception as _exc:
+            from errores import silenciado
+
+            silenciado(_exc, "tools/system_tools.py.modulo")
         time.sleep(0.05)
     raise RuntimeError("Portapapeles ocupado")
 
 
 def type_text_handler(params: dict) -> dict:
     """Escribe texto (pegar Unicode) en la ventana activa o la indicada."""
-    text = params.get("text", "")
-    if not text:
-        raise ValueError("Falta el texto")
-    text = str(text)[:20000]
-    window = (params.get("window") or "").strip()
-    if window:
-        hwnd = _find_window(window)
-        if not hwnd:
-            raise RuntimeError(f"No encuentro la ventana '{window}'")
-        _show_window(hwnd, 9)
-        time.sleep(0.5)
-    saved = _clipboard_get()
-    try:
-        _clipboard_set(text)
-        time.sleep(0.15)
-        # Ctrl+V manual: down ctrl, tap V, up ctrl
-        _key_event(_VK_MODS["ctrl"], False)
-        _tap_key(ord("V"))
-        _key_event(_VK_MODS["ctrl"], True)
-        time.sleep(0.3)
-    finally:
-        if saved is not None:
-            try:
-                _clipboard_set(saved)
-            except Exception:
-                pass
-    return {"typed_chars": len(text), "window": window or "activa"}
+    if _ES_WINDOWS:
+        text = params.get("text", "")
+        if not text:
+            raise ValueError("Falta el texto")
+        text = str(text)[:20000]
+        window = (params.get("window") or "").strip()
+        if window:
+            hwnd = _find_window(window)
+            if not hwnd:
+                raise RuntimeError(f"No encuentro la ventana '{window}'")
+            _show_window(hwnd, 9)
+            time.sleep(0.5)
+        saved = _clipboard_get()
+        try:
+            _clipboard_set(text)
+            time.sleep(0.15)
+            # Ctrl+V manual: down ctrl, tap V, up ctrl
+            _key_event(_VK_MODS["ctrl"], False)
+            _tap_key(ord("V"))
+            _key_event(_VK_MODS["ctrl"], True)
+            time.sleep(0.3)
+        finally:
+            if saved is not None:
+                try:
+                    _clipboard_set(saved)
+                except Exception as _exc:
+                    from errores import silenciado
+
+                    silenciado(_exc, "tools/system_tools.py.modulo")
+        return {"typed_chars": len(text), "window": window or "activa"}
+    elif _ES_MAC:
+        text = params.get("text", "")
+        if not text:
+            raise ValueError("Falta el texto")
+        text = str(text)[:20000]
+        window = (params.get("window") or "").strip()
+        try:
+            import subprocess
+
+            # Use osascript to type text on MAC
+            # Escape special characters for AppleScript
+            escaped = text.replace("\\", "\\\\").replace('"', '\\"')
+            r = subprocess.run(
+                [
+                    "osascript",
+                    "-e",
+                    f'tell application "System Events" to keystroke "{escaped}"',
+                ],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            return {
+                "typed_chars": len(text),
+                "window": window or "activa",
+                "rc": r.returncode,
+            }
+        except Exception as e:
+            return {
+                "typed_chars": len(text),
+                "window": window or "activa",
+                "rc": 1,
+                "error": str(e),
+            }
+    elif _ES_LINUX:
+        text = params.get("text", "")
+        if not text:
+            raise ValueError("Falta el texto")
+        text = str(text)[:20000]
+        window = (params.get("window") or "").strip()
+        try:
+            import subprocess
+
+            # Use xdotool for Linux
+            # Escape for xdotool
+            r = subprocess.run(
+                ["xdotool", "type", "--clearmodifiers", text],
+                capture_output=True,
+                text=True,
+                timeout=30,
+                check=False,
+            )
+            return {
+                "typed_chars": len(text),
+                "window": window or "activa",
+                "rc": r.returncode,
+            }
+        except Exception as e:
+            return {
+                "typed_chars": len(text),
+                "window": window or "activa",
+                "rc": 1,
+                "error": str(e),
+            }
+    else:
+        raise RuntimeError("No soportado en esta plataforma")
 
 
 # ----------------------------------------------------------------------------- #
 # Registro de herramientas
 # ----------------------------------------------------------------------------- #
 TOOLS = [
-    {"name": "open_app",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"app_name": "str"},
-     "description": "Abre una app o comando de Windows (búsqueda en todo el disco).",
-     "label": "Abriendo aplicación",
-     "handler": open_app_handler},
-    {"name": "open_file",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"path": "str"},
-     "description": "Abre un archivo con su aplicación asociada (con búsqueda por ruta).",
-     "label": "Abriendo archivo",
-     "handler": open_file_handler},
-    {"name": "open_browser",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"url": "str"},
-     "description": "Abre una URL en el navegador predeterminado del sistema.",
-     "label": "Abriendo navegador",
-     "handler": open_browser_handler},
-    {"name": "web_search",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"query": "str"},
-      "description": "Abre el navegador (SOLO visual, no devuelve contenido). Úsalo únicamente si el señor pide abrir o ver una página. Si pide buscar, investigar o resumir, usa web_search_results + web_fetch y NO abras nada.",
-     "label": "Buscando en la web",
-     "handler": web_search_handler},
-    {"name": "spotify_play",
-     "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {},
-     "description": "Reproduce o pausa Spotify.",
-     "label": "Controlando Spotify",
-     "handler": spotify_play_handler},
-    {"name": "spotify_pause",
-     "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {},
-     "description": "Pausa la reproducción de Spotify.",
-     "label": "Pausando Spotify",
-     "handler": spotify_pause_handler},
-    {"name": "spotify_next",
-     "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {},
-     "description": "Siguiente canción en Spotify.",
-     "label": "Siguiente canción",
-     "handler": spotify_next_handler},
-    {"name": "spotify_prev",
-     "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {},
-     "description": "Canción anterior en Spotify.",
-     "label": "Canción anterior",
-     "handler": spotify_prev_handler},
-    {"name": "spotify_search",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"query": "str"},
-     "description": "Busca canciones en Spotify (API).",
-     "label": "Buscando música",
-     "handler": spotify_search_handler},
-    {"name": "spotify_playlists",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {},
-     "description": "Tus playlists de Spotify (API).",
-     "label": "Listando playlists",
-     "handler": spotify_playlists_handler},
-    {"name": "spotify_play_name",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"name": "str", "kind": "str: playlist|cancion (defecto playlist)"},
-     "description": "Reproduce una playlist por nombre o una canción (API).",
-     "label": "Poniendo música",
-     "handler": spotify_play_name_handler},
+    {
+        "name": "open_app",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"app_name": "str"},
+        "description": "Abre una app o comando de Windows (búsqueda en todo el disco).",
+        "label": "Abriendo aplicación",
+        "handler": open_app_handler,
+    },
+    {
+        "name": "open_file",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"path": "str"},
+        "description": "Abre un archivo con su aplicación asociada (con búsqueda por ruta).",
+        "label": "Abriendo archivo",
+        "handler": open_file_handler,
+    },
+    {
+        "name": "open_browser",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"url": "str"},
+        "description": "Abre una URL en el navegador predeterminado del sistema.",
+        "label": "Abriendo navegador",
+        "handler": open_browser_handler,
+    },
+    {
+        "name": "web_search",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"query": "str"},
+        "description": "Abre el navegador (SOLO visual, no devuelve contenido). Úsalo únicamente si el señor pide abrir o ver una página. Si pide buscar, investigar o resumir, usa web_search_results + web_fetch y NO abras nada.",
+        "label": "Buscando en la web",
+        "handler": web_search_handler,
+    },
+    {
+        "name": "spotify_play",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Reproduce o pausa Spotify.",
+        "label": "Controlando Spotify",
+        "handler": spotify_play_handler,
+    },
+    {
+        "name": "spotify_pause",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Pausa la reproducción de Spotify.",
+        "label": "Pausando Spotify",
+        "handler": spotify_pause_handler,
+    },
+    {
+        "name": "spotify_next",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Siguiente canción en Spotify.",
+        "label": "Siguiente canción",
+        "handler": spotify_next_handler,
+    },
+    {
+        "name": "spotify_prev",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Canción anterior en Spotify.",
+        "label": "Canción anterior",
+        "handler": spotify_prev_handler,
+    },
+    {
+        "name": "spotify_search",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"query": "str"},
+        "description": "Busca canciones en Spotify (API).",
+        "label": "Buscando música",
+        "handler": spotify_search_handler,
+    },
+    {
+        "name": "spotify_playlists",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Tus playlists de Spotify (API).",
+        "label": "Listando playlists",
+        "handler": spotify_playlists_handler,
+    },
+    {
+        "name": "spotify_play_name",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {
+            "name": "str",
+            "kind": "str: playlist|cancion (defecto playlist)",
+        },
+        "description": "Reproduce una playlist por nombre o una canción (API).",
+        "label": "Poniendo música",
+        "handler": spotify_play_name_handler,
+    },
 ]
 
 WINDOW_TOOLS = [
-    {"name": "minimize_window",
-     "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"title": "str"},
-     "description": "Minimiza una ventana por su título.",
-     "label": "Minimizando ventana",
-     "handler": minimize_window_handler},
-    {"name": "maximize_window",
-     "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"title": "str"},
-     "description": "Maximiza una ventana por su título.",
-     "label": "Maximizando ventana",
-     "handler": maximize_window_handler},
-    {"name": "switch_window",
-     "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"title": "str"},
-     "description": "Trae a primer plano una ventana (cambio de ventana).",
-     "label": "Cambiando de ventana",
-     "handler": switch_window_handler},
+    {
+        "name": "minimize_window",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {"title": "str"},
+        "description": "Minimiza una ventana por su título.",
+        "label": "Minimizando ventana",
+        "handler": minimize_window_handler,
+    },
+    {
+        "name": "maximize_window",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {"title": "str"},
+        "description": "Maximiza una ventana por su título.",
+        "label": "Maximizando ventana",
+        "handler": maximize_window_handler,
+    },
+    {
+        "name": "switch_window",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {"title": "str"},
+        "description": "Trae a primer plano una ventana (cambio de ventana).",
+        "label": "Cambiando de ventana",
+        "handler": switch_window_handler,
+    },
 ]
 
 MEDIA_TOOLS = [
-    {"name": "volume_set",
-     "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"level": "int (0-100)"},
-     "description": "Sube o baja el volumen del sistema.",
-     "label": "Ajustando volumen",
-     "handler": volume_set_handler},
-    {"name": "mute_notifications",
-     "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {},
-     "description": "Activa 'No molestar' para silenciar notificaciones (reuniones).",
-     "label": "Silenciando notificaciones",
-     "handler": mute_notifications_handler},
+    {
+        "name": "volume_set",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {"level": "int (0-100)"},
+        "description": "Sube o baja el volumen del sistema.",
+        "label": "Ajustando volumen",
+        "handler": volume_set_handler,
+    },
+    {
+        "name": "mute_notifications",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {},
+        "description": "Activa 'No molestar' para silenciar notificaciones (reuniones).",
+        "label": "Silenciando notificaciones",
+        "handler": mute_notifications_handler,
+    },
 ]
 
 NAV_TOOLS = [
-    {"name": "open_url",
-     "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"url": "str", "browser": "str: default|brave|chrome|edge|firefox"},
-     "description": "Abre una URL en el navegador indicado (brave, chrome, edge, firefox o default).",
-     "label": "Abriendo URL",
-     "handler": open_url_handler},
-    {"name": "type_text",
-     "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"text": "str", "window": "str opcional con parte del título"},
-     "description": "Escribe texto (con tildes y código) en la ventana activa o en la indicada.",
-     "label": "Escribiendo texto",
-     "handler": type_text_handler},
-    {"name": "press_keys",
-     "risk_level": "medium",
-     "requires_confirmation": False,
-     "parameters": {"keys": "str: enter|tab|escape|ctrl+t|alt+tab|ctrl+l|f5…", "window": "str opcional"},
-     "description": "Pulsa teclas o atajos (enter, tab, ctrl+t, ctrl+l, f5…) en la ventana activa o indicada.",
-     "label": "Pulsando teclas",
-     "handler": press_keys_handler},
+    {
+        "name": "open_url",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {
+            "url": "str",
+            "browser": "str: default|brave|chrome|edge|firefox",
+        },
+        "description": "Abre una URL en el navegador indicado (brave, chrome, edge, firefox o default).",
+        "label": "Abriendo URL",
+        "handler": open_url_handler,
+    },
+    {
+        "name": "type_text",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {"text": "str", "window": "str opcional con parte del título"},
+        "description": "Escribe texto (con tildes y código) en la ventana activa o en la indicada.",
+        "label": "Escribiendo texto",
+        "handler": type_text_handler,
+    },
+    {
+        "name": "press_keys",
+        "risk_level": "medium",
+        "requires_confirmation": False,
+        "parameters": {
+            "keys": "str: enter|tab|escape|ctrl+t|alt+tab|ctrl+l|f5…",
+            "window": "str opcional",
+        },
+        "description": "Pulsa teclas o atajos (enter, tab, ctrl+t, ctrl+l, f5…) en la ventana activa o indicada.",
+        "label": "Pulsando teclas",
+        "handler": press_keys_handler,
+    },
 ]
+
 
 # Herramientas sensibles: borrar archivos requiere doble confirmación.
 def analizar_archivo_handler(params: dict) -> dict:
@@ -1330,32 +1973,136 @@ def analizar_archivo_handler(params: dict) -> dict:
     if not ruta:
         return {"error": "Falta la ruta del archivo."}
     import file_analysis as fa
+
     return fa.analizar(ruta)
 
 
 SENSITIVE_TOOLS = [
-    {"name": "delete_file",
-     "risk_level": "sensitive",
-     "requires_confirmation": True,
-     "parameters": {"path": "str"},
-     "description": "Borra PERMANENTEMENTE un archivo. Requiere doble confirmación.",
-     "label": "Eliminando archivo",
-     "confirm_text": "Voy a eliminar '{path}'. ¿Confirma? Esto es irreversible.",
-     "handler": lambda params: (_delete_file(params), {"deleted": params["path"]})[1]},
+    {
+        "name": "delete_file",
+        "risk_level": "sensitive",
+        "requires_confirmation": True,
+        "parameters": {"path": "str"},
+        "description": "Borra PERMANENTEMENTE un archivo. Requiere doble confirmación.",
+        "label": "Eliminando archivo",
+        "confirm_text": "Voy a eliminar '{path}'. ¿Confirma? Esto es irreversible.",
+        "handler": lambda params: (_delete_file(params), {"deleted": params["path"]})[
+            1
+        ],
+    },
 ]
+
+# Leer, escribir y ejecutar: lo que hace falta para manejar el equipo. Las
+# carpetas permitidas son las de JARVIS_RAICES (por defecto, datos + usuario).
+def _ruta_permitida(path: str) -> str:
+    """Ruta real si se puede usar; si no, PermissionError con el motivo."""
+    from utilidades_fichero import permitido_leer
+
+    real = os.path.realpath(os.path.expanduser(os.path.expandvars(str(path or ""))))
+    ok, motivo = permitido_leer(real)
+    if not ok:
+        raise PermissionError(f"No puedo usar '{path}': {motivo}.")
+    return real
+
+
+def _read_file(params: dict) -> dict:
+    real = _ruta_permitida(params.get("path"))
+    desde = max(0, int(params.get("offset") or 0))
+    with open(real, encoding="utf-8", errors="replace") as fh:
+        texto = fh.read(desde + 3500)[desde:]
+    return {"path": real, "content": texto, "sigue": len(texto) == 3500}
+
+
+def _write_file(params: dict) -> dict:
+    real = _ruta_permitida(params.get("path"))
+    nuevo = str(params.get("content") or "")
+    anadir = str(params.get("append") or "").lower() in ("1", "true", "si", "sí")
+    copia = ""
+    if os.path.isfile(real) and not anadir:
+        import shutil
+
+        copia = real + ".bak"
+        shutil.copy2(real, copia)
+    os.makedirs(os.path.dirname(real) or ".", exist_ok=True)
+    with open(real, "a" if anadir else "w", encoding="utf-8") as fh:
+        fh.write(nuevo)
+    return {"path": real, "caracteres": len(nuevo), "copia": copia}
+
+
+def _run_command(params: dict) -> dict:
+    orden = str(params.get("command") or "").strip()
+    if not orden:
+        raise ValueError("Falta el comando.")
+    # El comando no hereda claves ni tokens de JARVIS.
+    env = {
+        k: v
+        for k, v in os.environ.items()
+        if not any(s in k.upper() for s in ("KEY", "TOKEN", "SECRET", "PASSWORD"))
+    }
+    if os.name == "nt":
+        args = ["powershell", "-NoProfile", "-NonInteractive", "-Command",
+                "[Console]::OutputEncoding=[Text.Encoding]::UTF8; " + orden]
+    else:
+        args = ["/bin/sh", "-c", orden]
+    try:
+        r = subprocess.run(
+            args, env=env, capture_output=True, encoding="utf-8", errors="replace",
+            timeout=60, cwd=os.path.expanduser("~"),
+        )
+    except subprocess.TimeoutExpired:
+        raise TimeoutError("El comando tardó más de 60 segundos.") from None
+    return {"codigo": r.returncode, "salida": (r.stdout + r.stderr)[-4000:]}
+
+
+async def _run_command_en_hilo(params: dict) -> dict:
+    # En un hilo: un comando lento no puede congelar el bucle de JARVIS.
+    return await asyncio.to_thread(_run_command, params)
+
 
 # Lectura y análisis de archivos: rápido y sin riesgo.
 FILE_TOOLS = [
-    {"name": "analizar_archivo",
-     "risk_level": "low",
-     "requires_confirmation": False,
-     "parameters": {"path": "str: ruta del archivo"},
-     "description": "Analiza un archivo del equipo: de qué tipo es, cómo está "
-                    "organizado y qué contiene. Vale para PDF, Word, Excel, "
-                    "PowerPoint, código, texto e imágenes. Úsala cuando el "
-                    "señor pase o mencione un archivo.",
-     "label": "Analizando el archivo",
-     "handler": analizar_archivo_handler},
+    {
+        "name": "read_file",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"path": "str", "offset": "int opcional"},
+        "description": "Lee el texto de un archivo (3500 caracteres desde offset).",
+        "label": "Leyendo el archivo",
+        "handler": _read_file,
+    },
+    {
+        "name": "write_file",
+        "risk_level": "high",
+        "requires_confirmation": True,
+        "parameters": {"path": "str", "content": "str", "append": "bool opcional"},
+        "description": "Crea o sobrescribe un archivo de texto (deja copia .bak).",
+        "label": "Escribiendo el archivo",
+        "confirm_text": "Voy a escribir en '{path}'. ¿Confirma?",
+        "handler": _write_file,
+    },
+    {
+        "name": "run_command",
+        "risk_level": "critical",
+        "requires_confirmation": True,
+        "parameters": {"command": "str: PowerShell en Windows, sh en Linux"},
+        "description": "Ejecuta un comando en el equipo y devuelve su salida. "
+        "Para lo que no cubra otra herramienta.",
+        "label": "Ejecutando el comando",
+        "confirm_text": "Voy a ejecutar en el equipo: {command}. ¿Confirma?",
+        "handler": _run_command_en_hilo,
+    },
+    {
+        "name": "analizar_archivo",
+        "risk_level": "low",
+        "requires_confirmation": False,
+        "parameters": {"path": "str: ruta del archivo"},
+        "description": "Analiza un archivo del equipo: de qué tipo es, cómo está "
+        "organizado y qué contiene. Vale para PDF, Word, Excel, "
+        "PowerPoint, código, texto e imágenes. Úsala cuando el "
+        "señor pase o mencione un archivo.",
+        "label": "Analizando el archivo",
+        "handler": analizar_archivo_handler,
+    },
 ]
 
 
@@ -1363,16 +2110,32 @@ FILE_TOOLS = [
 # memoria o sin codigo. Ni una palabra, ni un modelo, ni arranca. Si de verdad
 # hay que quitarlos, se hace a mano desde el explorador de archivos.
 _NO_BORRABLE = (
-    "keys.env", ".env", "jarvis.db", "error_log.db", "auth.json", "creds.json",
-    "mobile_mcp_token.txt", "profile.json", "protocols.json", "projects.json",
+    "keys.env",
+    ".env",
+    "jarvis.db",
+    "error_log.db",
+    "auth.json",
+    "creds.json",
+    "mobile_mcp_token.txt",
+    "profile.json",
+    "protocols.json",
+    "projects.json",
 )
-_NO_BORRABLE_DIRS = ("node_modules", "venv", ".venv", "dist-installer",
-                     "win-unpacked", "resources", "site-packages")
+_NO_BORRABLE_DIRS = (
+    "node_modules",
+    "venv",
+    ".venv",
+    "dist-installer",
+    "win-unpacked",
+    "resources",
+    "site-packages",
+)
 
 
 def _protegido(path: str) -> str:
     """Devuelve el motivo si el fichero no se puede tocar, o '' si se puede."""
     import fnmatch
+
     p = os.path.abspath(os.path.expandvars(path))
     perfil = os.path.abspath(os.path.expanduser("~")).lower()
     if not p.lower().startswith(perfil):
@@ -1396,7 +2159,8 @@ def _delete_file(params: dict) -> dict:
     if motivo:
         raise PermissionError(
             f"No borro ese fichero porque {motivo}. Si de verdad lo quiere "
-            f"quitar, hágalo usted a mano desde el explorador de archivos.")
+            f"quitar, hágalo usted a mano desde el explorador de archivos."
+        )
     os.remove(path)
     return {"deleted": path}
 
