@@ -123,7 +123,7 @@ class Config:
 
     # Fallback local
     OLLAMA_HOST = _get("OLLAMA_HOST", "http://localhost:11434")
-    FALLBACK_MODEL = _get("FALLBACK_MODEL", "llama3.2:1b")
+    FALLBACK_MODEL = _get("FALLBACK_MODEL", "llama3.2:3b")
 
     # Embeddings de la memoria semántica. En Docker no hay Ollama: con
     # GEMINI_API_KEY la memoria funciona sin instalar nada más.
@@ -253,7 +253,7 @@ class Config:
         "yes",
         "on",
     )
-    MEM0_URL = _get("MEM0_URL", "http://mem0:8888").rstrip("/")
+    MEM0_URL = _get("MEM0_URL", "").rstrip("/")
     # El servidor OSS acepta un X-API-Key por usuario. Si la instancia lleva
     # AUTH_DISABLED=true (que es lo recomendado en una red domestica) esta
     # vacia y no hace falta.

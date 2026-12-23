@@ -62,7 +62,7 @@ def login(force: bool = False) -> bool:
         return False
     user, pw = _creds()
     if not user or not pw:
-        log.warning("Campus sin credenciales.")
+        log.info("Campus sin credenciales.")
         return False
     base = base_url()
     if not force and _logged_user == user:

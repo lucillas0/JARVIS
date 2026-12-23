@@ -3976,8 +3976,10 @@ async def websocket_endpoint(ws: WebSocket):
     v = brain.voice
     if v is None:
         _voice_txt = "sin hardware"
-    elif v.engine.has_input:
+    elif v.engine.has_input and v.engine.has_output:
         _voice_txt = "voz completa"
+    elif v.engine.has_input:
+        _voice_txt = "solo micro (sin altavoz conectado)"
     elif v.engine.is_active:
         _voice_txt = "solo salida (sin micro)"
     else:

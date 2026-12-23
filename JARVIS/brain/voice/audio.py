@@ -32,6 +32,17 @@ except Exception as e:
     log.warning("sounddevice no disponible: %s", e)
 
 
+def dispositivos_windows() -> tuple[int, int] | None:
+    """(salidas, entradas) que ve Windows ahora; PortAudio solo mira al arrancar."""
+    try:
+        import ctypes
+
+        mm = ctypes.windll.winmm
+        return mm.waveOutGetNumDevs(), mm.waveInGetNumDevs()
+    except (AttributeError, OSError):
+        return None
+
+
 def _try_open(device_id: int, kind: str) -> bool:
     """Prueba si el dispositivo se puede abrir realmente (no devuelve False
     porque no existe o WDM-KS lo bloquea)."""
@@ -191,10 +202,11 @@ class AudioEngine:
         if not self._has_input and not self._has_output:
             log.error("No pude abrir ningún stream de audio.")
             return False
-        self._barrier_thread = threading.Thread(
-            target=self._playback_worker, daemon=True, name="audio-worker"
-        )
-        self._barrier_thread.start()
+        if self._barrier_thread is None:
+            self._barrier_thread = threading.Thread(
+                target=self._playback_worker, daemon=True, name="audio-worker"
+            )
+            self._barrier_thread.start()
         mode = (
             "input+output"
             if self._has_input and self._has_output
@@ -217,6 +229,15 @@ class AudioEngine:
                     silenciado(_exc, "voice/audio.py.modulo")
         self._istream = self._ostream = None
         self._has_input = self._has_output = False
+
+    def reabrir(self) -> bool:
+        """Relee los dispositivos y vuelve a abrir el audio."""
+        self.stop()
+        self.stop_playback(emit=False)
+        if _HAS_SD:
+            sd._terminate()
+            sd._initialize()
+        return self.start()
 
     # ---------- capability ----------
     @property

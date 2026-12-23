@@ -37,7 +37,11 @@ RAIZ = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(RAIZ))
 os.environ.setdefault("JARVIS_DATA_DIR", tempfile.mkdtemp(prefix="jarvis-ai-test-"))
 
+import config
 from config import Config
+
+# recargar_claves() relee keys.env: sin esto pisa la clave de prueba con la real.
+config._cargar_archivos_claves = lambda: None
 
 Config.GROQ_API_KEY = "gsk_clave_de_prueba_no_valida"
 Config.GROQ_BASE_URL = "http://127.0.0.1:1/openai/v1"  # hasta que arranque el doble

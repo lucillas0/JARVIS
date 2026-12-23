@@ -10,6 +10,7 @@ internet. JARVIS nunca se queda mudo.
 
 import json
 import logging
+import threading
 import time
 import urllib.error
 import urllib.request
@@ -179,12 +180,10 @@ class ModelRouter:
         return _ollama_cache["v"]
 
     def ollama_cached(self) -> bool:
-        """Lee la disponibilidad SIN lanzar un probe en vivo (nunca bloquea)."""
-        return (
-            _ollama_cache["v"]
-            if time.time() - _ollama_cache["t"] <= _OLLAMA_TTL
-            else False
-        )
+        """Lo último que se supo, sin bloquear; si es viejo se repasa aparte."""
+        if time.time() - _ollama_cache["t"] > _OLLAMA_TTL:
+            threading.Thread(target=self.ollama_available, daemon=True).start()
+        return _ollama_cache["v"]
 
     # ---------- llamadas por proveedor ----------
     def _modelo_alterno_groq(self, modelo: str) -> str:
@@ -452,10 +451,16 @@ class ModelRouter:
             return None
         try:
             payload = json.dumps(
-                {"model": Config.FALLBACK_MODEL, "messages": messages, "stream": False}
+                {
+                    "model": Config.FALLBACK_MODEL,
+                    "messages": _mensajes_local(messages),
+                    "stream": False,
+                    "keep_alive": "30m",
+                    "options": {"num_predict": 200},
+                }
             ).encode()
             req = urllib.request.Request(
-                f"{Config.OLLAMA_HOST}/api/chat",
+                f"{Config.OLLAMA_HOST.replace('//localhost', '//127.0.0.1')}/api/chat",
                 payload,
                 {"Content-Type": "application/json"},
             )
@@ -807,6 +812,29 @@ def _has_internet() -> bool:
     _internet_cache["t"] = now
     _internet_cache["v"] = ok
     return ok
+
+
+def _mensajes_local(messages: list[dict]) -> list[dict]:
+    """Lo mínimo para el modelo local: aviso corto y los últimos cuatro turnos.
+
+    shortcut: sin herramientas ni memoria, porque un modelo pequeño en CPU tarda
+    minutos en leer el prompt completo; ampliar si hay GPU.
+    """
+    charla = [
+        {"role": m["role"], "content": str(m.get("content") or "")[:2000]}
+        for m in messages
+        if m.get("role") in ("user", "assistant")
+    ]
+    return [
+        {
+            "role": "system",
+            "content": "Eres JARVIS, un asistente que habla español. Contesta en una "
+            "o dos frases. Ahora estás en modo local: no puedes abrir programas ni "
+            "consultar internet, la hora, el correo o la agenda. Sí puedes hacer "
+            "cuentas y explicar cosas de conocimiento general. Si te piden algo "
+            "así, di que ahora no puedes. No inventes datos.",
+        }
+    ] + charla[-4:]
 
 
 def _probe_ollama(timeout: float = 1.5) -> bool:

@@ -76,9 +76,11 @@ def main_() -> int:
     print("    · y el gateway no se come el plazo reintentando")
 
     from ai_gateway import gateway as G
+    from config import Config
     from ai_gateway.providers import groq as _groq
 
     llmados = []
+    modelos = []
     error_groq = {"error": None}
 
     def _completar_falso(
@@ -91,6 +93,7 @@ def main_() -> int:
         timeout=None,
     ):
         llmados.append("groq")
+        modelos.append(modelo)
         if error_groq["error"] is not None:
             raise error_groq["error"]
         return {
@@ -126,13 +129,13 @@ def main_() -> int:
     r = g.chat([{"role": "user", "content": "hola"}], "general", segundos=20)
     dt = time.monotonic() - t0
 
+    # El cupo de Groq va por modelo: se prueban los de relevo, una vez cada uno.
+    esperados = ["m/gpt", *Config.GROQ_MODELOS_RESERVA]
     comprobar(
-        llmados == ["groq", "gemini"], f"se prueban los dos, en orden ({llmados})"
+        llmados == ["groq"] * len(esperados) + ["gemini"],
+        f"se prueban los dos, en orden ({llmados})",
     )
-    comprobar(
-        llmados.count("groq") == 1,
-        f"y el primero NO se reintenta ({llmados.count('groq')} intentos)",
-    )
+    comprobar(modelos == esperados, f"y ningún modelo se reintenta ({modelos})")
     comprobar(
         str(r.get("reply", "")).startswith("respuesta del segundo"),
         f"y contesta el segundo proveedor ({str(r.get('reply'))[:40]!r})",

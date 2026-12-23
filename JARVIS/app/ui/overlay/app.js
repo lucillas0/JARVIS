@@ -573,7 +573,7 @@
     dropArea.classList.remove('drag-over');
     const files = Array.from(e.dataTransfer?.files || []);
     for (const f of files) {
-      const p = f.path || f.name;
+      const p = window.overlayAPI?.pathForFile?.(f) || f.name;
       createCard({ path: p, name: f.name || p, size: f.size });
     }
     dropHint.style.display = 'none';
@@ -1597,7 +1597,7 @@
     ws.onmessage = (e) => {
       let d;
       try { d = JSON.parse(e.data); } catch { return; }
-      if (d.type === 'assistant_reply' && d.text) {
+      if (d.type === 'assistant_reply' && d.text && d.persisted !== false) {
         if (!cameraMode.hidden) setCameraStatus(d.text);
         addMsg('jarvis', d.text);
         ttSet('RESPONDIENDO', 'speak');

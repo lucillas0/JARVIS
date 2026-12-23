@@ -431,7 +431,7 @@ function wsConnect(){
  u.onerror=function(){try{u.close()}catch(e){}};
  u.onmessage=function(ev){
   var m=null;try{m=JSON.parse(ev.data)}catch(e){return}
-  if(m&&m.type==="assistant_reply"&&m.text){
+  if(m&&m.type==="assistant_reply"&&m.text&&m.persisted!==false){
    var t=String(m.text),c=S.chat;
    if(c.length&&c[c.length-1][0]==="a"&&c[c.length-1][1]===t)return;
    pushChat(["a",t]);

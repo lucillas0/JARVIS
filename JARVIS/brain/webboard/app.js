@@ -1816,7 +1816,7 @@ function _jarvisWsUrl() {
     ws.onmessage = (e) => {
       let d;
       try { d = JSON.parse(e.data); } catch { return; }
-      if (d.type === 'assistant_reply' && d.text) {
+      if (d.type === 'assistant_reply' && d.text && d.persisted !== false) {
         if (!cameraMode.hidden) setCameraStatus(d.text);
         addMsg('jarvis', d.text);
         ttSet('RESPONDIENDO', 'speak');

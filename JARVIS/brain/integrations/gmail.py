@@ -63,6 +63,10 @@ def _load_service():
         return None
 
 
+def available() -> bool:
+    return _load_service() is not None
+
+
 def _ruta_client_secrets() -> str:
     """El JSON descargado de Google Cloud (OAuth tipo Escritorio)."""
     try:

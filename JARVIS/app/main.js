@@ -4,7 +4,7 @@ const { pathToFileURL } = require('url');
 const fs = require('fs');
 const { spawn, spawnSync } = require('child_process');
 const crypto = require('crypto');
-const Database = require('better-sqlite3');
+const { DatabaseSync } = require('node:sqlite');
 const { readJarvisConversation } = require('./jarvis-history');
 const { notchHitTest } = require('./notch-geometry');
 
@@ -299,7 +299,7 @@ let waQuitting = false;
 function initDb() {
   const userPath = app.getPath('userData');
   if (!fs.existsSync(userPath)) fs.mkdirSync(userPath, { recursive: true });
-  db = new Database(path.join(userPath, 'jarvis.db'));
+  db = new DatabaseSync(path.join(userPath, 'jarvis.db'));
   db.exec(`
     CREATE TABLE IF NOT EXISTS messages (
       id INTEGER PRIMARY KEY AUTOINCREMENT,

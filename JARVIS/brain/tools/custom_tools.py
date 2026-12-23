@@ -1,13 +1,13 @@
-"""Herramientas creadas por la autocorrecciÃ³n de JARVIS.
+"""Herramientas creadas por la autocorrección de JARVIS.
 
-Este fichero lo escribe OpenCode (vÃ­a selfheal) cuando detecta que falta
-una herramienta: aÃ±ade un handler + entrada en CUSTOM_TOOLS siguiendo el
-formato de ToolManager. Se carga automÃ¡ticamente al arrancar (y en caliente
-si el reparador lo pide). NUNCA poner secretos aquÃ­.
+Este fichero lo escribe OpenCode (vía selfheal) cuando detecta que falta
+una herramienta: añade un handler + entrada en CUSTOM_TOOLS siguiendo el
+formato de ToolManager. Se carga automáticamente al arrancar (y en caliente
+si el reparador lo pide). NUNCA poner secretos aquí.
 
-TambiÃ©n se edita a mano para aÃ±adir Plugins. Los Plugins van aquÃ­ en vez de
-en tools/ porque asÃ­ no hay que tocar el nÃºcleo: se sueltan en este fichero y
-arrancan solos. Es la vÃ­a para ampliar JARVIS sin riesgo de romperlo.
+También se edita a mano para añadir Plugins. Los Plugins van aquí en vez de
+en tools/ porque así no hay que tocar el núcleo: se sueltan en este fichero y
+arrancan solos. Es la vía para ampliar JARVIS sin riesgo de romperlo.
 """
 
 import logging
@@ -24,16 +24,16 @@ CUSTOM_TOOLS: list = []
 
 
 # ======================================================================
-# PLUGIN 1 Â· Agenda y correo
+# PLUGIN 1 · Agenda y correo
 #
-# Por quÃ© existe: integrations/calendar.py y integrations/gmail.py ya estaban
-# escritos y funcionaban, pero NO los exponÃ­a ninguna herramienta. Solo los
-# usaba routines/wake_up.py, el ritual de las maÃ±anas. Preguntarle a JARVIS
-# "Â¿quÃ© tengo hoy?" o "Â¿tengo correos nuevos?" en una conversaciÃ³n normal
-# devolvÃ­a un "ProcederÃ© a revisarlo, seÃ±or" y nada mÃ¡s: una promesa, sin
-# hacer nada. El mÃ³dulo estaba ahÃ­, a la vista, sin puerta de entrada.
+# Por qué existe: integrations/calendar.py y integrations/gmail.py ya estaban
+# escritos y funcionaban, pero NO los exponía ninguna herramienta. Solo los
+# usaba routines/wake_up.py, el ritual de las mañanas. Preguntarle a JARVIS
+# "¿qué tengo hoy?" o "¿tengo correos nuevos?" en una conversación normal
+# devolvía un "Procederé a revisarlo, señor" y nada más: una promesa, sin
+# hacer nada. El módulo estaba ahí, a la vista, sin puerta de entrada.
 #
-# Con esto, una llamada y estÃ¡. Si las credenciales no estÃ¡n puestas, lo dicen
+# Con esto, una llamada y está. Si las credenciales no están puestas, lo dicen
 # claro en vez de fingir.
 # ======================================================================
 def _agenda_handler(params: dict) -> dict:
@@ -45,7 +45,7 @@ def _agenda_handler(params: dict) -> dict:
     if not cal.available():
         return {
             "ok": False,
-            "error": "Calendar no estÃ¡ configurado. "
+            "error": "Calendar no está configurado. "
             "Hace falta el credentials.json de Google y conectarlo en /config.",
         }
     try:
@@ -56,7 +56,7 @@ def _agenda_handler(params: dict) -> dict:
     try:
         eventos = cal.list_today(limit=int(params.get("limite", 12) or 12))
     except Exception as e:
-        return {"ok": False, "error": f"el calendario fallÃ³: {e}"[:160]}
+        return {"ok": False, "error": f"el calendario falló: {e}"[:160]}
     if dias > 1 and eventos:
         # list_today solo mira hoy. Para varios dias se encadena a mano; de
         # momento con mas de un dia se avisa en vez de fingir que se ha mirado.
@@ -74,10 +74,16 @@ def _correo_handler(params: dict) -> dict:
         n = max(1, min(int(params.get("limite", 10) or 10), 30))
     except (TypeError, ValueError):
         n = 10
+    if not gm.available():
+        return {
+            "ok": False,
+            "error": "Gmail no está conectado: no puedo saber si hay correos. "
+            "Hace falta el JSON de Google y conectarlo en /config.",
+        }
     try:
         correos = gm.unread_summary(limit=n)
     except Exception as e:
-        return {"ok": False, "error": f"el correo fallÃ³: {e}"[:160]}
+        return {"ok": False, "error": f"el correo falló: {e}"[:160]}
     return {"ok": True, "correos": correos, "total": len(correos)}
 
 
@@ -86,10 +92,10 @@ CUSTOM_TOOLS.append(
         "name": "agenda_de_hoy",
         "risk_level": "low",
         "requires_confirmation": False,
-        "parameters": {"limite": "int opcional, cuÃ¡ntos eventos (defecto 12)"},
-        "description": "Lo que hay hoy en el calendario del seÃ±or: hora, tÃ­tulo y "
-        "dÃ³nde. Ãšsala SIEMPRE que pregunte quÃ© tiene hoy, la agenda, "
-        "si estÃ¡ ocupado, o a quÃ© hora es algo. No contestes de memoria.",
+        "parameters": {"limite": "int opcional, cuántos eventos (defecto 12)"},
+        "description": "Lo que hay hoy en el calendario del señor: hora, título y "
+        "dónde. Úsala SIEMPRE que pregunte qué tiene hoy, la agenda, "
+        "si está ocupado, o a qué hora es algo. No contestes de memoria.",
         "label": "Mirando la agenda",
         "handler": _agenda_handler,
     }
@@ -100,8 +106,8 @@ CUSTOM_TOOLS.append(
         "name": "correo_sin_leer",
         "risk_level": "low",
         "requires_confirmation": False,
-        "parameters": {"limite": "int opcional, cuÃ¡ntos correos (defecto 10)"},
-        "description": "Correos sin leer, con remitente y asunto. Ãšsala SIEMPRE "
+        "parameters": {"limite": "int opcional, cuántos correos (defecto 10)"},
+        "description": "Correos sin leer, con remitente y asunto. Úsala SIEMPRE "
         "que pregunte por el correo, por mensajes nuevos o si tiene "
         "algo pendiente. No contestes de memoria.",
         "label": "Mirando el correo",
@@ -684,22 +690,22 @@ CUSTOM_TOOLS.append(
 # -*- coding: utf-8 -*-
 """Plugin: domotica con Home Assistant.
 
-Por quÃ© Home Assistant y no el NAS: una Synology no habla con bombillas. Lo
+Por qué Home Assistant y no el NAS: una Synology no habla con bombillas. Lo
 que habla es Home Assistant, que corre en el mismo NAS por Container Manager y
-expone REST. Es un puente estÃ¡ndar, y por eso este plugin no depende de nada
+expone REST. Es un puente estándar, y por eso este plugin no depende de nada
 concreto: sirve para cualquier marca (Philips Hue, Shelly, Sonoff, Zigbee,
 Matter...), porque todo eso acaba siendo una entidad de Home Assistant.
 
-CÃ³mo se conecta:
+Cómo se conecta:
   1. En Home Assistant, perfil (abajo a la izquierda) -> "Tokens de acceso de
-     larga duraciÃ³n" -> Crear token. Se copia UNA vez, Home Assistant no lo
+     larga duración" -> Crear token. Se copia UNA vez, Home Assistant no lo
      vuelve a mostrar.
   2. Se pone en el .env del proyecto:
         HA_URL=http://192.168.1.10:8123
         HA_TOKEN=el-token-que-acabas-de-copiar
 
-El token da control de toda la casa: trÃ¡talo como una contraseÃ±a y no lo
-subas a ningÃºn sitio. Por eso se lee del entorno y no estÃ¡ en este fichero.
+El token da control de toda la casa: trátalo como una contraseña y no lo
+subas a ningún sitio. Por eso se lee del entorno y no está en este fichero.
 """
 import logging
 import ssl
@@ -710,15 +716,15 @@ import urllib.request
 log = logging.getLogger("tools.custom.ha")
 
 _TIMEOUT = 8
-# Igual que con el NAS: si Home Assistant estÃ¡ dormido, se paga UN timeout y
+# Igual que con el NAS: si Home Assistant está dormido, se paga UN timeout y
 # las siguientes llamadas responden al momento. Sin esto, cada capa reintentaba
 # y se acumulaban cuatro esperas de 8 s.
 _CORTADO: dict = {"hasta": 0.0, "motivo": ""}
 _COOLDOWN = 60.0
 _CACHE: dict = {"estados": None, "hasta": 0.0}
 
-# Dominios que tocan algo fÃ­sico que se puede romper: una cerradura, una
-# puerta de garaje. Se piden confirmaciÃ³n aunque el resto no la pida.
+# Dominios que tocan algo físico que se puede romper: una cerradura, una
+# puerta de garaje. Se piden confirmación aunque el resto no la pida.
 _DELICADOS = {"lock", "cover", "valve", "garage"}
 
 
@@ -745,7 +751,7 @@ def _api(ruta: str, datos: dict | None = None) -> dict:
     if not c["url"] or not c["token"]:
         return {
             "ok": False,
-            "error": "Home Assistant no estÃ¡ configurado. "
+            "error": "Home Assistant no está configurado. "
             "Pon HA_URL y HA_TOKEN en el .env.",
         }
     if time.time() < _CORTADO["hasta"]:
@@ -773,7 +779,7 @@ def _api(ruta: str, datos: dict | None = None) -> dict:
                 "error": "el token no vale o ha caducado. "
                 "Genera otro en el perfil de Home Assistant.",
             }
-        return {"ok": False, "error": f"Home Assistant respondiÃ³ {e.code}"}
+        return {"ok": False, "error": f"Home Assistant respondió {e.code}"}
     except Exception as e:
         _CORTADO["hasta"] = time.time() + _COOLDOWN
         _CORTADO["motivo"] = str(e)[:60]
@@ -791,12 +797,12 @@ def _api(ruta: str, datos: dict | None = None) -> dict:
 def _estados(forzar: bool = False) -> list:
     """Todas las entidades, cacheadas 10 s.
 
-    El cache no es una optimizaciÃ³n prematura: leer /api/states en una casa
+    El cache no es una optimización prematura: leer /api/states en una casa
     con 300 entidades son 300 KB, y el modelo va a preguntar tres veces seguidas
-    (Â«Â¿estÃ¡ encendida la luz?Â»). Sin cache son tres descargas.
+    («¿está encendida la luz?»). Sin cache son tres descargas.
 
-    El error de la API se devuelve, no se convierte en lista vacÃ­a. Antes
-    _estados se tragaba el fallo y devolvÃ­a [], y el modelo veÃ­a "no encuentro
+    El error de la API se devuelve, no se convierte en lista vacía. Antes
+    _estados se tragaba el fallo y devolvía [], y el modelo veía "no encuentro
     eso en casa" cuando lo que pasaba era que el token estaba caducado o
     Home Assistant estaba parado. Dos cosas distintas con dos arreglo
     distintos, y se contestaba a la equivocada.
@@ -814,7 +820,7 @@ def _estados(forzar: bool = False) -> list:
 
 
 def _error_de_la_casa() -> str:
-    """Por quÃ© no hay estados, si no es que no haya casa."""
+    """Por qué no hay estados, si no es que no haya casa."""
     r = _api("/states")
     return "" if r["ok"] else str(r.get("error") or "")
 
@@ -837,18 +843,18 @@ def _bonito(e: dict) -> str:
 
 def _sin_acentos(s: str) -> str:
     return "".join(
-        c for c in s.lower() if c not in "Ã¡Ã Ã¤Ã¢Ã©Ã¨Ã«ÃªÃ­Ã¬Ã¯Ã®Ã³Ã²Ã¶Ã´ÃºÃ¹Ã¼Ã»Ã±Ã§"
+        c for c in s.lower() if c not in "áàäâéèëêíìïîóòöôúùüûñç"
     )
 
 
 # Palabras que dice una persona y el dominio al que se parecen. NO son un
-# filtro: son un empujÃ³n. "Calentador" puede ser un enchufe (switch) o el
-# termostato (climate), segÃºn cÃ³mo lo montÃ³ cada uno, y si se filtra a ciegas
+# filtro: son un empujón. "Calentador" puede ser un enchufe (switch) o el
+# termostato (climate), según cómo lo montó cada uno, y si se filtra a ciegas
 # el aparato desaparece de la lista y JARVIS contesta que no existe.
 #
-# Sirven para desempatar: "la luz del salÃ³n" es una lÃ¡mpara, no la persiana ni
-# el termostato de al lado. Pero si con el empujÃ³n no sale nada, se busca sin
-# empujÃ³n, que es mejor que decir que no existe.
+# Sirven para desempatar: "la luz del salón" es una lámpara, no la persiana ni
+# el termostato de al lado. Pero si con el empujón no sale nada, se busca sin
+# empujón, que es mejor que decir que no existe.
 PALABRA_A_DOMINIO = {
     "luz": "light",
     "lampara": "light",
@@ -876,7 +882,7 @@ PALABRA_A_DOMINIO = {
 
 
 def _dominio_de(consulta: str) -> str:
-    """El tipo que insinÃºa la palabra, o "" si no dice ninguno."""
+    """El tipo que insinúa la palabra, o "" si no dice ninguno."""
     q = _sin_acentos(consulta or "")
     for palabra, dom in PALABRA_A_DOMINIO.items():
         if palabra in q:
@@ -889,22 +895,22 @@ def _buscar(
 ) -> list:
     """Encuentra entidades por nombre, sin exigir el entity_id exacto.
 
-    El modelo dice Â«la luz del salÃ³nÂ», no Â«light.salon_lampÂ». Si se le exigiera
-    el identificador exacto no usarÃ­a nunca la herramienta, porque no lo sabe:
-    los identificadores dependen de cÃ³mo se llamÃ³ cada cosa al instalarla.
+    El modelo dice «la luz del salón», no «light.salon_lamp». Si se le exigiera
+    el identificador exacto no usaría nunca la herramienta, porque no lo sabe:
+    los identificadores dependen de cómo se llamó cada cosa al instalarla.
     """
     q = (consulta or "").strip().lower()
     est = _estados()
     if not est:
         return []
-    # Si el seÃ±or no dice de quÃ© tipo pero la palabra lo insinÃºa ("luz",
-    # "persiana"), ese dominio pesa mÃ¡s. NO es un filtro: si con ese peso no
-    # sale nada, se busca sin Ã©l. Filtrar a ciegas hacÃ­a desaparecer
-    # aparatos que sÃ­ estaban, segÃºn cÃ³mo los llamase cada uno al montarlos.
+    # Si el señor no dice de qué tipo pero la palabra lo insinúa ("luz",
+    # "persiana"), ese dominio pesa más. NO es un filtro: si con ese peso no
+    # sale nada, se busca sin él. Filtrar a ciegas hacía desaparecer
+    # aparatos que sí estaban, según cómo los llamase cada uno al montarlos.
     #
-    # _ya_sin_sugerencia evita la recursiÃ³n infinita: el respaldo llama a
+    # _ya_sin_sugerencia evita la recursión infinita: el respaldo llama a
     # _buscar con la misma consulta, que volatile a sugerir lo mismo otra vez
-    # y se llamaba a sÃ­ misma hasta reventar la pila. Pasaba con Â«calentadorÂ»,
+    # y se llamaba a sí misma hasta reventar la pila. Pasaba con «calentador»,
     # que sugiere climate, y el calentador de la casa es un switch.
     sugerido = "" if (dominio or _ya_sin_sugerencia) else _dominio_de(consulta)
     if not q and not dominio and not sugerido:
@@ -920,16 +926,16 @@ def _buscar(
                 return -1
             base = 1
         elif sugerido and dom == sugerido:
-            base = 0  # el tipo que insinÃºa la palabra: delante
+            base = 0  # el tipo que insinúa la palabra: delante
         if not q:
             return base * 10
         if nombre == q or eid == q:
             return 100 + base  # coincidencia exacta
         if q in nombre:
-            return 60 - len(nombre) / 100 + base  # cuanto mÃ¡s corto, mejor
+            return 60 - len(nombre) / 100 + base  # cuanto más corto, mejor
         if q in eid:
             return 40 + base
-        # A veces el modelo da la palabra suelta ("salÃ³n" por "salon").
+        # A veces el modelo da la palabra suelta ("salón" por "salon").
         for parte in _sin_acentos(q).split():
             if len(parte) > 2 and (
                 parte in _sin_acentos(nombre) or parte in _sin_acentos(eid)
@@ -948,9 +954,9 @@ def _buscar(
     # que no existe.
     # Si la frase ENTRERA aparece tal cual en el nombre de algo, eso es lo que
     # se ha pedido. Las coincidencias flojas (compartir una palabra suelta)
-    # sobran: "luz de lectura" es la lÃ¡mpara de lectura, y no la luz del salÃ³n
-    # solo porque las dos tienen "luz". Antes salÃ­an las dos y JARVIS tenÃ­a
-    # que preguntar cuÃ¡l de dos para algo que estaba clarÃ­simo.
+    # sobran: "luz de lectura" es la lámpara de lectura, y no la luz del salón
+    # solo porque las dos tienen "luz". Antes salían las dos y JARVIS tenía
+    # que preguntar cuál de dos para algo que estaba clarísimo.
     def descartar_flojas(pares):
         fuertes = [e for p, e in pares if p >= 40]
         return (fuertes or [e for _, e in pares])[:limite]
@@ -969,7 +975,7 @@ def _buscar(
 # Herramientas
 # ======================================================================
 def _domotica_ver_handler(params: dict) -> dict:
-    """CÃ³mo estÃ¡ algo."""
+    """Cómo está algo."""
     ent = _buscar(
         params.get("que", "") or params.get("nombre", ""),
         params.get("dominio", "") or "",
@@ -994,14 +1000,14 @@ def _domotica_ver_handler(params: dict) -> dict:
 
 
 def _domotica_lista_handler(params: dict) -> dict:
-    """QuÃ© hay en casa, por tipo."""
+    """Qué hay en casa, por tipo."""
     dom = (params.get("dominio", "") or "").strip().lower()
     est = _estados()
     if not est:
         return {
             "ok": False,
-            "error": "Home Assistant no contesta. Â¿EstÃ¡ "
-            "arrancado y el token es vÃ¡lido?",
+            "error": "Home Assistant no contesta. ¿Está "
+            "arrancado y el token es válido?",
         }
     if not dom:
         dominios: dict = {}
@@ -1032,13 +1038,13 @@ def _domotica_accion_handler(params: dict) -> dict:
     que = (params.get("que") or params.get("nombre") or "").strip()
     accion = _sin_acentos(params.get("accion") or "").strip()
     if not que or not accion:
-        return {"ok": False, "error": "Falta quÃ© o quÃ© acciÃ³n."}
+        return {"ok": False, "error": "Falta qué o qué acción."}
 
     cands = _buscar(que, params.get("dominio", "") or "")
     if not cands:
         # Antes de decir "no encuentro eso", se comprueba si el problema es
         # que no hay casa configurada. Sin esto, un token caducado se
-        # contestaba como si la casa no tuviera esa lÃ¡mpara.
+        # contestaba como si la casa no tuviera esa lámpara.
         fallo = _error_de_la_casa()
         if fallo:
             return {"ok": False, "error": fallo}
@@ -1052,7 +1058,7 @@ def _domotica_accion_handler(params: dict) -> dict:
             "ok": False,
             "error": f"Eso son {len(cands)} cosas: "
             + ", ".join(_bonito(e) for e in cands[:6])
-            + ". Diga cuÃ¡l.",
+            + ". Diga cuál.",
             "candidatos": [e["entity_id"] for e in cands[:6]],
         }
     ent = cands[0]
@@ -1080,19 +1086,19 @@ def _domotica_accion_handler(params: dict) -> dict:
         return {
             "ok": False,
             "confirmacion_requerida": True,
-            "error": f"{_bonito(ent)} necesita su confirmaciÃ³n, seÃ±or. Â¿La abro?",
+            "error": f"{_bonito(ent)} necesita su confirmación, señor. ¿La abro?",
             "entity_id": eid,
             "accion": accion,
         }
 
     # Atajos a los servicios de cada dominio. El modelo dice "enciende" y no
-    # "turn_on"; se traduce aquÃ­ en vez de obligarle a saber la API.
+    # "turn_on"; se traduce aquí en vez de obligarle a saber la API.
     #
-    # Se comparan en minÃºsculas y SIN tildes, porque el modelo escribe
+    # Se comparan en minúsculas y SIN tildes, porque el modelo escribe
     # "abrir" unas veces y "abre" otras, y con acentos otros. Antes la lista
-    # tenÃ­a "abre" y no "abrir", asÃ­ que "abrir" pasaba de largo y se
+    # tenía "abre" y no "abrir", así que "abrir" pasaba de largo y se
     # mandaba tal cual a Home Assistant: POST /api/services/lock/abrir, que
-    # no existe, y un 404 sin explicaciÃ³n.
+    # no existe, y un 404 sin explicación.
     ENCIENDE = (
         "enciende",
         "on",
@@ -1150,7 +1156,7 @@ def _domotica_accion_handler(params: dict) -> dict:
         servicio = accion
 
     datos: dict = {"entity_id": eid}
-    # ParÃ¡metros opcionales: brillo, temperatura, posiciÃ³n.
+    # Parámetros opcionales: brillo, temperatura, posición.
     for k in (
         "brightness_pct",
         "brightness",
@@ -1190,14 +1196,14 @@ CUSTOM_TOOLS.append(
         "risk_level": "low",
         "requires_confirmation": False,
         "parameters": {
-            "que": "str, el nombre tal como lo dices (ej: 'luz del salÃ³n')",
+            "que": "str, el nombre tal como lo dices (ej: 'luz del salón')",
             "dominio": "str opcional: light, switch, sensor, climate, cover...",
         },
-        "description": "CÃ³mo estÃ¡ algo en casa (luz, enchufe, sensor, clima, "
-        "persiana). Ãšsala SIEMPRE que pregunten si algo estÃ¡ "
-        "encendido, apagado, abierto o a quÃ© temperatura. No lo "
-        "adivines: di el nombre como lo dirÃ­a el seÃ±or.",
-        "label": "Mirando la domÃ³tica",
+        "description": "Cómo está algo en casa (luz, enchufe, sensor, clima, "
+        "persiana). Úsala SIEMPRE que pregunten si algo está "
+        "encendido, apagado, abierto o a qué temperatura. No lo "
+        "adivines: di el nombre como lo diría el señor.",
+        "label": "Mirando la domótica",
         "handler": _domotica_ver_handler,
     }
 )
@@ -1209,12 +1215,12 @@ CUSTOM_TOOLS.append(
         "requires_confirmation": False,
         "parameters": {
             "dominio": "str opcional: light, switch, sensor, climate, "
-            "cover, lock. Sin Ã©l, quÃ© hay en casa"
+            "cover, lock. Sin él, qué hay en casa"
         },
-        "description": "QuÃ© dispositivos hay en casa. Sin dominio dice cuÃ¡ntos hay "
+        "description": "Qué dispositivos hay en casa. Sin dominio dice cuántos hay "
         "de cada tipo; con dominio (light, switch, sensor...) lista "
-        "los de ese tipo. Ãšsala si no sabes cÃ³mo se llama algo.",
-        "label": "Listando la domÃ³tica",
+        "los de ese tipo. Úsala si no sabes cómo se llama algo.",
+        "label": "Listando la domótica",
         "handler": _domotica_lista_handler,
     }
 )
@@ -1230,14 +1236,14 @@ CUSTOM_TOOLS.append(
             "exacto (turn_on, set_temperature, open_cover)",
             "brightness_pct": "int opcional, 0-100 para luces",
             "temperature": "num opcional, para el clima",
-            "confirmado": "bool, solo si el seÃ±or ya ha dicho que sÃ­",
+            "confirmado": "bool, solo si el señor ya ha dicho que sí",
         },
         "description": "Enciende, apaga o ajusta algo en casa. Nombres: enciende, "
         "apaga, alterna. Con brightness_pct se regula la luz y con "
         "temperature el termostato. Las cerraduras y las persianas "
-        "piden confirmaciÃ³n: si la pide, pregunta al seÃ±or y vuelve "
+        "piden confirmación: si la pide, pregunta al señor y vuelve "
         "a llamarla con confirmado=true.",
-        "label": "Actuando sobre la domÃ³tica",
+        "label": "Actuando sobre la domótica",
         "handler": _domotica_accion_handler,
     }
 )

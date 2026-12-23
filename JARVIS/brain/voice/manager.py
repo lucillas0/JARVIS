@@ -8,7 +8,7 @@ from threading import Event, Thread
 import numpy as np
 from config import Config
 
-from voice import wake_word
+from voice import audio, wake_word
 from voice.audio import RATE, AudioEngine
 
 log = logging.getLogger("voice.manager")
@@ -60,13 +60,35 @@ class VoiceManager:
             _clap.aplicar_preferencia()
         except Exception as e:
             log.debug("clap init: %s", e)
-        if self.engine.has_input or self.engine.has_output:
+        self._arrancar_bucle()
+        if not self.engine.has_input:
+            log.warning("Sin micro: modo output-only (hablar sí, escuchar no).")
+        if not self.engine.has_output:
+            log.warning("Sin altavoz: conecta unos altavoces o auriculares y hablaré.")
+        Thread(target=self._vigilar_audio, daemon=True, name="audio-hotplug").start()
+
+    def _vigilar_audio(self, cada: float = 5.0) -> None:
+        """Reabre el audio cuando se enchufa o se quita un altavoz o un micro."""
+        antes = audio.dispositivos_windows()
+        while self._active and antes is not None:
+            time.sleep(cada)
+            ahora = audio.dispositivos_windows()
+            if ahora == antes or self.state != IDLE:
+                continue
+            log.info("Cambio de dispositivos de audio: %s -> %s", antes, ahora)
+            antes = ahora
+            try:
+                self.engine.reabrir()
+            except Exception as e:
+                log.warning("No pude reabrir el audio: %s", e)
+            self._arrancar_bucle()
+
+    def _arrancar_bucle(self) -> None:
+        if self._thread is None and (self.engine.has_input or self.engine.has_output):
             # También vigila el final del TTS si solo hay altavoces; antes, sin
             # micro no arrancaba el bucle y el HUD quedaba eternamente en SPEAKING.
             self._thread = Thread(target=self._loop, daemon=True, name="voice-loop")
             self._thread.start()
-        if not self.engine.has_input:
-            log.warning("Sin micro: modo output-only (hablar sí, escuchar no).")
 
     def stop(self):
         self._active = False

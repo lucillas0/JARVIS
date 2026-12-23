@@ -1,7 +1,7 @@
 // GENERADO por tools/generar-preload.mjs. No editar a mano: se regenera.
 // El original esta en preload.js y es la plantilla; este es el que se carga.
 'use strict';
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 // El rol lo pasa la ventana al crearse (webPreferences.additionalArguments).
 const _rol = (process.argv.find((a) => a.startsWith('--jarvis-role=')) || '').split('=')[1] || '';
@@ -63,6 +63,7 @@ function __notch() {
     setIslandRect: (x, y, w, h) => ipcRenderer.invoke('notch:island-rect', x, y, w, h),
     setCollapsed: (c) => ipcRenderer.invoke('notch:collapsed', c),
     focusWindow: (f) => ipcRenderer.invoke('notch:focus-window', f),
+    pathForFile: (file) => webUtils.getPathForFile(file),
     openPath: (p) => ipcRenderer.invoke('notch:open-path', p),
     savePng: (data, name) => ipcRenderer.invoke('notch:save-png', data, name),
     quit: () => ipcRenderer.invoke('notch:quit'),
@@ -106,6 +107,7 @@ if (es('overlay')) {
     getRecent: () => ipcRenderer.invoke('overlay:recent'),
     listDir: (dir) => ipcRenderer.invoke('overlay:dir', dir || null),
     open: (item) => ipcRenderer.invoke('overlay:open', item),
+    pathForFile: (file) => webUtils.getPathForFile(file),
     onPerf: (cb) => subscribe('perf:update', cb),
     // El puente de Coucou, que se engancha a la pizarra.
     onWorkspace: (cb) => subscribe('workspace:state', cb),

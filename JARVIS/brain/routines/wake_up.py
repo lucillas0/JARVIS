@@ -152,8 +152,11 @@ def run(emit, speak_fn, engine, music: bool = True) -> str | None:
         try:
             from integrations import calendar
 
+            conectado = calendar.available()
             events = calendar.list_today(limit=10) or []
-            if not events:
+            if not conectado:
+                summary = "Su calendario no está conectado, señor."
+            elif not events:
                 summary = "Su agenda está tan vacía como mi lista de quehaceres… da igual, no tiene nada hoy."
             else:
                 ordered = sorted(events, key=lambda e: e.get("start") or "")
@@ -178,8 +181,11 @@ def run(emit, speak_fn, engine, music: bool = True) -> str | None:
         try:
             from integrations import gmail
 
+            conectado = gmail.available()
             unread = gmail.unread_summary(limit=6) or []
-            if not unread:
+            if not conectado:
+                msg = "Su correo no está conectado, señor."
+            elif not unread:
                 msg = "Nada en el correo."
             else:
                 ordered = sorted(

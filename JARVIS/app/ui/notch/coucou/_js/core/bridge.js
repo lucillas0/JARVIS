@@ -411,7 +411,7 @@ export async function onDragDrop(handler) {
         const out = [];
         if (ev.dataTransfer && ev.dataTransfer.files) {
             for (const f of Array.from(ev.dataTransfer.files))
-                out.push(f.path || f.name);
+                out.push(window.jarvisNotchAPI?.pathForFile?.(f) || f.name);
         }
         return out;
     };

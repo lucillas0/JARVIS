@@ -1169,7 +1169,7 @@
     S.ws.addEventListener('message', (ev) => {
       let m = null;
       try { m = JSON.parse(ev.data); } catch { return; }
-      if (m.type === 'assistant_reply' || m.type === 'user_heard') {
+      if ((m.type === 'assistant_reply' && m.persisted !== false) || m.type === 'user_heard') {
         const texto = m.message || m.text || m.reply || '';
         if (texto) {
           const r = $('respuesta');

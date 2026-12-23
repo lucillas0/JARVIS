@@ -804,7 +804,13 @@ class AIGateway:
                 "El router de proveedores no está disponible.",
                 proveedor,
             )
-        _plazo(_restante(limite))
+        resta = _restante(limite)
+        if proveedor == "ollama":
+            # Carga en frío del modelo local: ~40 s en un i3 sin GPU; el reloj de 45 s no basta.
+            resta = max(resta, 90.0)
+        elif self.router.ollama_cached():
+            resta /= 2  # que al modelo local le quede tiempo de contestar
+        _plazo(resta)
         metodo = {
             "gemini": "_chat_gemini",
             "openrouter": "_chat_openrouter",

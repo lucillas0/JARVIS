@@ -61,8 +61,9 @@ def list_today(limit: int = 10) -> list[dict]:
     srv = _load_service()
     if not srv:
         return []
-    start = datetime.now().isoformat() + "Z"
-    end = (datetime.now() + timedelta(days=1)).isoformat() + "Z"
+    ahora = datetime.now().astimezone()
+    start = ahora.isoformat()
+    end = (ahora.replace(hour=0, minute=0, second=0, microsecond=0) + timedelta(days=1)).isoformat()
     events = (
         srv.events()
         .list(

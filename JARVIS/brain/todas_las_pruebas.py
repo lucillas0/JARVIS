@@ -72,6 +72,7 @@ SUITES = [
     ("La jaula del agente", Path("test_jaula.py")),
     ("Sistema visual", Path("test_sistema_visual.py")),
     ("Cuota de proveedores", Path("test_cuota_proveedores.py")),
+    ("Audio en caliente y modelo local", Path("test_audio_y_local.py")),
     ("Complemento de Gmail", Path("test_gmail_conexion.py")),
     ("Contesta de verdad (escritorio)", Path("verificar_escritorio.py")),
 ]
